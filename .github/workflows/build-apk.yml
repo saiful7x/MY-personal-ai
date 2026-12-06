@@ -1,0 +1,97 @@
+name: Build SAIFUL 69X Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Live backend server URL (leave blank to use default)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME" -name sdkmanager 2>/dev/null | head -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Build SAIFUL 69X web bundle for Android
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.server_url || vars.APP_SERVER_URL || 'https://ais-pre-vrwtcecuhcnbsbp5e4e7dy-19070205497.asia-southeast1.run.app' }}
+        run: npm run build:apk
+
+      - name: Prepare & sync Capacitor Android project
+        run: npm run android:prep
+
+      - name: Build Debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Stage APK outputs
+        shell: bash
+        run: |
+          mkdir -p apk-output
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/SAIFUL-69X-debug.apk
+
+      - name: Build Signed Release APK (if signing secrets configured)
+        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
+          cd android
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$PWD/release.keystore" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASS"
+          cd ..
+          cp android/app/build/outputs/apk/release/app-release.apk apk-output/SAIFUL-69X-release.apk
+          rm -f android/release.keystore
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SAIFUL-69X-APK
+          path: apk-output/*.apk
+          retention-days: 30
