@@ -38,12 +38,13 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept Android SDK Licenses
+      - name: Accept Android SDK Licenses & Install SDK
         shell: bash
         run: |
           SDKMANAGER=$(command -v sdkmanager || find "$ANDROID_HOME" -name sdkmanager 2>/dev/null | head -n 1)
           if [ -n "$SDKMANAGER" ]; then
             yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platforms;android-37" "build-tools;37.0.0" "platform-tools" > /dev/null 2>&1 || true
           fi
 
       - name: Install npm dependencies
@@ -69,8 +70,7 @@ jobs:
           mkdir -p apk-output
           cp android/app/build/outputs/apk/debug/app-debug.apk apk-output/SAIFUL-69X-debug.apk
 
-      - name: Build Signed Release APK (if signing secrets configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      - name: Build Signed Release APK (optional if keystore secrets exist)
         shell: bash
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -78,16 +78,20 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
-          cd android
-          ./gradlew assembleRelease --no-daemon \
-            -Pandroid.injected.signing.store.file="$PWD/release.keystore" \
-            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASS" \
-            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASS"
-          cd ..
-          cp android/app/build/outputs/apk/release/app-release.apk apk-output/SAIFUL-69X-release.apk
-          rm -f android/release.keystore
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
+            cd android
+            ./gradlew assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$PWD/release.keystore" \
+              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASS" \
+              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}"
+            cd ..
+            cp android/app/build/outputs/apk/release/app-release.apk apk-output/SAIFUL-69X-release.apk
+            rm -f android/release.keystore
+          else
+            echo "Skipping signed release APK (no keystore secrets set); debug APK is ready."
+          fi
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
