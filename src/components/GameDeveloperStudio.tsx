@@ -45,6 +45,11 @@ import {
   type ThreeGameConfig,
   type UploadedGameAsset,
 } from '../types/studio';
+import {
+  callFallbackPublicChat,
+  isBackendUnreachableError,
+  isStandaloneNativeApp,
+} from '../utils/apiUrl';
 import { postSseStream } from '../utils/sseStream';
 import { ThreeGameViewport } from './ThreeGameViewport';
 
@@ -590,79 +595,107 @@ export function GameDeveloperStudio({
     let donePayload: Record<string, unknown> | null = null;
 
     try {
-      await postSseStream(
-        '/api/game-dev/chat/stream',
-        {
-          track: activeTrack,
-          messages: nextHistory.map((m) => ({
-            role: m.role,
-            content: m.content,
-            images: m.images?.map((img) => ({
-              name: img.name,
-              mimeType: img.mimeType,
-              dataBase64: img.dataBase64,
+      try {
+        await postSseStream(
+          '/api/game-dev/chat/stream',
+          {
+            track: activeTrack,
+            messages: nextHistory.map((m) => ({
+              role: m.role,
+              content: m.content,
+              images: m.images?.map((img) => ({
+                name: img.name,
+                mimeType: img.mimeType,
+                dataBase64: img.dataBase64,
+              })),
             })),
-          })),
-          currentHtml: trackHtml[activeTrack],
-          currentThreeConfig: activeTrack === '3d' ? threeConfig : null,
-          assets:
-            activeTrack === '3d'
-              ? assets.map((a) => ({
-                  id: a.id,
-                  name: a.name,
-                  originalName: a.originalName,
-                  role: a.role,
-                  ext: a.ext,
-                  scale: a.scale,
-                  yOffset: a.yOffset,
-                }))
-              : [],
-        },
-        {
-          onStatus: (st) => {
-            setTrackMessages((prev) => ({
-              ...prev,
-              [activeTrack]: prev[activeTrack].map((m) =>
-                m.id === assistantMsgId
-                  ? { ...m, thinkingText: st.label || 'Thinking...' }
-                  : m
-              ),
-            }));
+            currentHtml: trackHtml[activeTrack],
+            currentThreeConfig: activeTrack === '3d' ? threeConfig : null,
+            assets:
+              activeTrack === '3d'
+                ? assets.map((a) => ({
+                    id: a.id,
+                    name: a.name,
+                    originalName: a.originalName,
+                    role: a.role,
+                    ext: a.ext,
+                    scale: a.scale,
+                    yOffset: a.yOffset,
+                  }))
+                : [],
           },
-          onThought: (th) => {
-            const snippet = String(th.text || '').trim();
-            if (!snippet) return;
-            setTrackMessages((prev) => ({
-              ...prev,
-              [activeTrack]: prev[activeTrack].map((m) =>
-                m.id === assistantMsgId
-                  ? { ...m, thinkingText: snippet.slice(-130) }
-                  : m
-              ),
-            }));
-          },
-          onDelta: (delta) => {
-            const chunk = String(delta.text || '');
-            if (!chunk) return;
-            accumulated += chunk;
-            const visibleLive = accumulated.replace(/<<<THREE_GAME_STATE>>>[\s\S]*$/g, '');
-            setTrackMessages((prev) => ({
-              ...prev,
-              [activeTrack]: prev[activeTrack].map((m) =>
-                m.id === assistantMsgId
-                  ? { ...m, content: visibleLive, thinkingText: undefined }
-                  : m
-              ),
-            }));
-          },
-          onDone: (payload) => {
-            donePayload = payload;
-          },
-          onError: (errMsg) => {
-            streamErr = errMsg;
-          },
+          {
+            onStatus: (st) => {
+              setTrackMessages((prev) => ({
+                ...prev,
+                [activeTrack]: prev[activeTrack].map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, thinkingText: st.label || 'Thinking...' }
+                    : m
+                ),
+              }));
+            },
+            onThought: (th) => {
+              const snippet = String(th.text || '').trim();
+              if (!snippet) return;
+              setTrackMessages((prev) => ({
+                ...prev,
+                [activeTrack]: prev[activeTrack].map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, thinkingText: snippet.slice(-130) }
+                    : m
+                ),
+              }));
+            },
+            onDelta: (delta) => {
+              const chunk = String(delta.text || '');
+              if (!chunk) return;
+              accumulated += chunk;
+              const visibleLive = accumulated.replace(/<<<THREE_GAME_STATE>>>[\s\S]*$/g, '');
+              setTrackMessages((prev) => ({
+                ...prev,
+                [activeTrack]: prev[activeTrack].map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, content: visibleLive, thinkingText: undefined }
+                    : m
+                ),
+              }));
+            },
+            onDone: (payload) => {
+              donePayload = payload;
+            },
+            onError: (errMsg) => {
+              streamErr = errMsg;
+            },
+          }
+        );
+      } catch (streamCatchErr) {
+        if (isBackendUnreachableError(streamCatchErr) && isStandaloneNativeApp()) {
+          setTrackMessages((prev) => ({
+            ...prev,
+            [activeTrack]: prev[activeTrack].map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, thinkingText: 'Connecting APK Game AI...' }
+                : m
+            ),
+          }));
+          const fallback = await callFallbackPublicChat({
+            mode: 'game_developer',
+            gameTrack: activeTrack,
+            messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+            aiName: config.aiName,
+            creatorName: config.creatorName,
+            customSystemInstruction: config.customSystemInstruction,
+          });
+          accumulated = fallback.text;
+          donePayload = {
+            text: fallback.text,
+            totalTokens: fallback.totalTokens,
+          };
+        } else {
+          throw streamCatchErr;
         }
-      );
+      }
 
       if (streamErr && !accumulated) {
         setTrackMessages((prev) => ({
@@ -740,8 +773,16 @@ export function GameDeveloperStudio({
       }
 
       if (streamErr) setError(streamErr);
-    } catch {
-      setError('Network error communicating with Game AI.');
+    } catch (err) {
+      setTrackMessages((prev) => ({
+        ...prev,
+        [activeTrack]: prev[activeTrack].filter((m) => m.id !== assistantMsgId),
+      }));
+      setError(
+        isBackendUnreachableError(err)
+          ? 'Game server unreachable. Check your internet connection or Live Server URL in Admin.'
+          : 'Network error communicating with Game AI.'
+      );
     } finally {
       setStreaming(false);
     }

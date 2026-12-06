@@ -73,6 +73,11 @@ import {
   type StudioSessionState,
 } from './types/studio';
 import { extractGeneratedFiles } from './utils/codeExtractor';
+import {
+  callFallbackPublicChat,
+  isBackendUnreachableError,
+  isStandaloneNativeApp,
+} from './utils/apiUrl';
 import { postSseStream } from './utils/sseStream';
 import { rasterizeSvgToPng } from './utils/svgRasterizer';
 import { StudioSidebar } from './components/StudioSidebar';
@@ -792,96 +797,123 @@ export default function App() {
       let finalPayload: Record<string, unknown> | null = null;
       let pendingPhotoPromise: Promise<GeneratedPhoto | null> | null = null;
 
-      await postSseStream(
-        '/api/ai/chat/stream',
-        {
-          mode: activeMode,
-          thinkingMode,
-          messages: nextThread.map((m) => ({
-            role: m.role,
-            content: m.content,
-            attachments: m.attachments?.map((a) => ({
-              name: a.name,
-              mimeType: a.mimeType,
-              kind: a.kind,
-              size: a.size,
-              dataBase64: a.dataBase64,
-              textContent: a.textContent,
+      try {
+        await postSseStream(
+          '/api/ai/chat/stream',
+          {
+            mode: activeMode,
+            thinkingMode,
+            messages: nextThread.map((m) => ({
+              role: m.role,
+              content: m.content,
+              attachments: m.attachments?.map((a) => ({
+                name: a.name,
+                mimeType: a.mimeType,
+                kind: a.kind,
+                size: a.size,
+                dataBase64: a.dataBase64,
+                textContent: a.textContent,
+              })),
             })),
-          })),
-        },
-        {
-          onStatus: (st) => {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantMsgId
-                  ? { ...m, thinkingText: st.label || 'Thinking...' }
-                  : m
-              )
-            );
           },
-          onThought: (th) => {
-            const snippet = String(th.text || '').trim();
-            if (!snippet) return;
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantMsgId
-                  ? { ...m, thinkingText: snippet.slice(-140) }
-                  : m
+          {
+            onStatus: (st) => {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, thinkingText: st.label || 'Thinking...' }
+                    : m
+                )
+              );
+            },
+            onThought: (th) => {
+              const snippet = String(th.text || '').trim();
+              if (!snippet) return;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? { ...m, thinkingText: snippet.slice(-140) }
+                    : m
+                )
+              );
+            },
+            onDelta: (delta) => {
+              const chunkText = String(delta.text || '');
+              if (!chunkText) return;
+              streamedText += chunkText;
+              const liveContent = streamedText.slice(0, 60000);
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        content: liveContent,
+                        thinkingText: undefined,
+                      }
+                    : m
+                )
+              );
+            },
+            onPhoto: (photo) => {
+              if (!photo.svgMarkup) return;
+              pendingPhotoPromise = rasterizeSvgToPng(
+                photo.svgMarkup,
+                photo.width,
+                photo.height
               )
-            );
-          },
-          onDelta: (delta) => {
-            const chunkText = String(delta.text || '');
-            if (!chunkText) return;
-            streamedText += chunkText;
-            const liveContent = streamedText.slice(0, 60000);
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantMsgId
-                  ? {
-                      ...m,
-                      content: liveContent,
-                      thinkingText: undefined,
-                    }
-                  : m
-              )
-            );
-          },
-          onPhoto: (photo) => {
-            if (!photo.svgMarkup) return;
-            pendingPhotoPromise = rasterizeSvgToPng(
-              photo.svgMarkup,
-              photo.width,
-              photo.height
+                .then((pngDataUrl): GeneratedPhoto => {
+                  const built: GeneratedPhoto = {
+                    id: makeDocId('photo'),
+                    title: photo.title || 'AI Artwork',
+                    prompt: photo.prompt || text.slice(0, 200),
+                    style: photo.style || 'digital_art',
+                    aspectRatio: photo.aspectRatio || '1:1',
+                    pngDataUrl,
+                    createdAt: Date.now(),
+                  };
+                  setMessages((prev) =>
+                    prev.map((m) =>
+                      m.id === assistantMsgId ? { ...m, generatedPhoto: built } : m
+                    )
+                  );
+                  return built;
+                })
+                .catch(() => null);
+            },
+            onDone: (payload) => {
+              finalPayload = payload;
+            },
+            onError: (errMsg) => {
+              streamErrorMsg = errMsg;
+            },
+          }
+        );
+      } catch (streamCatchErr) {
+        if (isBackendUnreachableError(streamCatchErr) && isStandaloneNativeApp()) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId
+                ? { ...m, thinkingText: 'Connecting APK AI Engine...' }
+                : m
             )
-              .then((pngDataUrl): GeneratedPhoto => {
-                const built: GeneratedPhoto = {
-                  id: makeDocId('photo'),
-                  title: photo.title || 'AI Artwork',
-                  prompt: photo.prompt || text.slice(0, 200),
-                  style: photo.style || 'digital_art',
-                  aspectRatio: photo.aspectRatio || '1:1',
-                  pngDataUrl,
-                  createdAt: Date.now(),
-                };
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === assistantMsgId ? { ...m, generatedPhoto: built } : m
-                  )
-                );
-                return built;
-              })
-              .catch(() => null);
-          },
-          onDone: (payload) => {
-            finalPayload = payload;
-          },
-          onError: (errMsg) => {
-            streamErrorMsg = errMsg;
-          },
+          );
+          const fallback = await callFallbackPublicChat({
+            mode: activeMode,
+            messages: nextThread.map((m) => ({ role: m.role, content: m.content })),
+            aiName: config.aiName,
+            creatorName: config.creatorName,
+            customSystemInstruction: config.customSystemInstruction,
+            thinkingMode,
+          });
+          streamedText = fallback.text;
+          finalPayload = {
+            text: fallback.text,
+            totalTokens: fallback.totalTokens,
+          };
+        } else {
+          throw streamCatchErr;
         }
-      );
+      }
 
       const resolvedPhoto = pendingPhotoPromise ? await pendingPhotoPromise : null;
 
@@ -965,7 +997,16 @@ export default function App() {
         );
       }
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : 'Network error sending request.');
+      setMessages((prev) =>
+        prev.filter((m) => !(m.isStreaming && !m.content))
+      );
+      if (isBackendUnreachableError(err)) {
+        setChatError(
+          'সার্ভারের সাথে সংযোগ করা যায়নি। ইন্টারনেট সংযোগ চেক করুন অথবা Admin প্যানেল থেকে Live Server URL সেট করুন।'
+        );
+      } else {
+        setChatError(err instanceof Error ? err.message : 'Network error sending request.');
+      }
     } finally {
       setSending(false);
     }
@@ -1080,18 +1121,18 @@ export default function App() {
         <>
           {/* Top Bar */}
           <header
-            className={`h-13 shrink-0 border-b px-3 sm:px-5 flex items-center justify-between gap-2 ${
+            className={`h-13 shrink-0 border-b px-2.5 sm:px-5 flex items-center justify-between gap-2 ${
               vipGold
                 ? 'border-amber-500/25 bg-gradient-to-r from-[#0C0D15] via-[#15121B] to-[#0C0D15]'
                 : 'border-slate-800/90 bg-[#0E1422]'
             }`}
           >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1 overflow-hidden">
           <button
             type="button"
             onClick={() => setSidebarOpenMobile(true)}
             aria-label="Open navigation menu"
-            className="lg:hidden p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 cursor-pointer"
+            className="lg:hidden p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -1099,7 +1140,7 @@ export default function App() {
           <button
             type="button"
             onClick={(e) => handleConsecutiveTap(true, e)}
-            className="flex items-center gap-2 text-left select-none focus:outline-none"
+            className="flex items-center gap-1.5 sm:gap-2 text-left select-none focus:outline-none min-w-0"
           >
             <span
               className={`w-7 h-7 rounded-lg border flex items-center justify-center shrink-0 ${
@@ -1114,13 +1155,13 @@ export default function App() {
                 <Sparkles className="w-4 h-4 text-emerald-400" />
               )}
             </span>
-            <span className="text-sm font-bold tracking-tight whitespace-nowrap">
+            <span className="text-xs sm:text-sm font-bold tracking-tight truncate">
               {config.aiName}
             </span>
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
 
           {/* Game Developer Studio Shortcut */}
           {config.gameDeveloperEnabled && config.enabledModes.game_developer && (
@@ -1132,7 +1173,7 @@ export default function App() {
                 )
               }
               title="Game Developer Studio (Web, 2D, 3D Big Games)"
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 activeMode === 'game_developer'
                   ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
                   : 'bg-slate-800/80 border-slate-700 text-slate-200 hover:border-slate-500'
@@ -1149,7 +1190,7 @@ export default function App() {
               type="button"
               onClick={handleOpenVoiceCall}
               title={isVip ? 'Live AI Voice Call' : 'VIP AI Calling'}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 isVip
                   ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25'
                   : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
@@ -1166,7 +1207,7 @@ export default function App() {
               type="button"
               onClick={handleOpenGames}
               title={isVip ? 'VIP AI Games Arena' : 'VIP AI Games'}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer ${
                 isVip
                   ? 'bg-violet-500/15 border-violet-500/40 text-violet-200 hover:bg-violet-500/25'
                   : 'bg-slate-800/80 border-slate-700 text-slate-300 hover:text-white'
@@ -1181,14 +1222,15 @@ export default function App() {
           <button
             type="button"
             onClick={() => setVipModalOpen(true)}
-            className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-3 py-1.5 rounded-lg border text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
               isVip
                 ? 'bg-amber-500/15 border-amber-400/50 text-amber-200 hover:bg-amber-500/25'
                 : 'bg-gradient-to-r from-[#FDE68A] via-[#FBBF24] to-[#F59E0B] hover:brightness-105 border-amber-400 text-slate-950 font-bold'
             }`}
           >
             {isVip ? <Crown className="w-3.5 h-3.5" /> : <KeyRound className="w-3.5 h-3.5" />}
-            <span>{isVip ? 'VIP' : 'VIP Redeem'}</span>
+            <span className="hidden sm:inline">{isVip ? 'VIP' : 'VIP Redeem'}</span>
+            <span className="sm:hidden">VIP</span>
           </button>
 
           {/* Thinking Mode Toggle (Desktop) */}

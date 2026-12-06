@@ -31,8 +31,9 @@ app.use('/api', (req, res, next) => {
     res.setHeader('Vary', 'Origin');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-Requested-With'
+      'Content-Type, Authorization, X-Requested-With, X-Studio-Session'
     );
+    res.setHeader('Access-Control-Expose-Headers', 'X-Studio-Session');
     res.setHeader(
       'Access-Control-Allow-Methods',
       'GET, POST, PUT, PATCH, DELETE, OPTIONS'
@@ -290,6 +291,7 @@ interface PersistedStudioState {
   config: StudioGlobalConfig;
   vipKeys: Record<string, VipKeyItem>;
   sessions: Record<string, StudioSessionState>;
+  adminHash?: { salt: string; hash: string };
 }
 
 const DATA_DIR = path.resolve(__dirname, '.data');
@@ -380,6 +382,10 @@ function loadStudioState(): PersistedStudioState {
         },
         vipKeys: normalizedKeys,
         sessions: normalizedSessions,
+        adminHash:
+          parsed.adminHash && parsed.adminHash.salt && parsed.adminHash.hash
+            ? parsed.adminHash
+            : undefined,
       };
     }
   } catch (err) {
@@ -408,16 +414,22 @@ function saveStudioState(): void {
 // ---------------------------------------------------------------------------
 // Security & Session Helpers
 // ---------------------------------------------------------------------------
-let claimedAdminHash: { salt: string; hash: string } | null = null;
-const adminSessions = new Map<string, number>();
-const githubSessions = new Map<string, { accessToken: string; username: string; avatarUrl: string }>();
-const oauthStates = new Map<string, number>();
-
 function hashPasscode(passcode: string, saltHex?: string): { salt: string; hash: string } {
   const salt = saltHex || crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(passcode, salt, 64).toString('hex');
   return { salt, hash };
 }
+
+let claimedAdminHash: { salt: string; hash: string } =
+  studioState.adminHash || hashPasscode('SAIFUL');
+if (!studioState.adminHash) {
+  studioState.adminHash = claimedAdminHash;
+  saveStudioState();
+}
+
+const adminSessions = new Map<string, number>();
+const githubSessions = new Map<string, { accessToken: string; username: string; avatarUrl: string }>();
+const oauthStates = new Map<string, number>();
 
 function safeEqualHex(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8');
@@ -556,7 +568,11 @@ function refreshSessionExpirations(session: StudioSessionState): boolean {
 
 function getOrCreateStudioSession(req: express.Request, res: express.Response): StudioSessionState {
   const today = getTodayDateString();
-  const rawSid = typeof req.cookies?.saiful69x_sid === 'string' ? req.cookies.saiful69x_sid : '';
+  const headerSid =
+    typeof req.headers['x-studio-session'] === 'string' ? req.headers['x-studio-session'] : '';
+  const cookieSid =
+    typeof req.cookies?.saiful69x_sid === 'string' ? req.cookies.saiful69x_sid : '';
+  const rawSid = /^[a-f0-9]{24,64}$/.test(headerSid) ? headerSid : cookieSid;
   const validSid = /^[a-f0-9]{24,64}$/.test(rawSid) ? rawSid : '';
 
   let session = validSid ? studioState.sessions[validSid] : undefined;
@@ -598,6 +614,8 @@ function getOrCreateStudioSession(req: express.Request, res: express.Response): 
     }
     session.lastActiveAt = Date.now();
   }
+
+  res.setHeader('X-Studio-Session', session.sessionId);
 
   if (dirty) {
     saveStudioState();
@@ -2545,7 +2563,7 @@ app.get('/api/admin/status', (req, res) => {
   const hasEnvPasscode = Boolean(process.env.ADMIN_PASSCODE && process.env.ADMIN_PASSCODE.trim().length > 0);
   res.json({
     hasEnvPasscode,
-    needsClaim: !hasEnvPasscode && !claimedAdminHash,
+    needsClaim: false,
     authenticated: isValidAdminSession(req),
   });
 });
@@ -2562,6 +2580,8 @@ app.post('/api/admin/claim', (req, res) => {
     return;
   }
   claimedAdminHash = hashPasscode(passcode);
+  studioState.adminHash = claimedAdminHash;
+  saveStudioState();
   const token = createAdminSession();
   res.json({ token });
 });
@@ -2617,6 +2637,8 @@ app.post('/api/admin/change-passcode', (req, res) => {
     return;
   }
   claimedAdminHash = hashPasscode(newPasscode);
+  studioState.adminHash = claimedAdminHash;
+  saveStudioState();
   res.json({ ok: true });
 });
 

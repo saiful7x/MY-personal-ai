@@ -25,6 +25,11 @@ import type {
   VipFeatureFlags,
   VipKeyItem,
 } from '../types/studio';
+import {
+  getActiveApiBaseUrl,
+  isStandaloneNativeApp,
+  setCustomApiBaseUrl,
+} from '../utils/apiUrl';
 
 interface HiddenAdminModalProps {
   isOpen: boolean;
@@ -123,6 +128,9 @@ export function HiddenAdminModal({
   const [savingConfig, setSavingConfig] = useState(false);
   const [panelMsg, setPanelMsg] = useState('');
   const [panelError, setPanelError] = useState('');
+  const [serverUrlDraft, setServerUrlDraft] = useState(() => getActiveApiBaseUrl());
+  const [serverUrlSavedMsg, setServerUrlSavedMsg] = useState('');
+  const isNativeApk = isStandaloneNativeApp();
 
   const checkAdminStatus = useCallback(async () => {
     try {
@@ -193,7 +201,11 @@ export function HiddenAdminModal({
       const endpoint = needsClaim ? '/api/admin/claim' : '/api/admin/login';
       const resp = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({ passcode }),
       });
       const data = (await resp.json()) as { token?: string; error?: string };
@@ -205,10 +217,21 @@ export function HiddenAdminModal({
       setPasscode('');
       setNeedsClaim(false);
     } catch {
-      setAuthError('Network error verifying passcode.');
+      setAuthError(
+        isNativeApk
+          ? 'Could not reach backend server. Ensure your deployed server URL below is live and reachable.'
+          : 'Network error verifying passcode.'
+      );
     } finally {
       setLoadingAuth(false);
     }
+  };
+
+  const handleSaveServerUrl = () => {
+    setCustomApiBaseUrl(serverUrlDraft);
+    setServerUrlSavedMsg('Server URL updated! Retrying connection...');
+    setTimeout(() => setServerUrlSavedMsg(''), 2500);
+    checkAdminStatus();
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -452,6 +475,33 @@ export function HiddenAdminModal({
                 ? 'Claim Passcode & Open Control Center'
                 : 'Unlock Control Center'}
             </button>
+
+            {isNativeApk && (
+              <div className="pt-3 mt-2 border-t border-slate-800 space-y-2">
+                <label className="block text-[11px] font-semibold text-slate-300">
+                  Live Server URL (APK Backend Connection)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    value={serverUrlDraft}
+                    onChange={(e) => setServerUrlDraft(e.target.value)}
+                    placeholder="https://your-deployed-server.run.app"
+                    className="flex-1 bg-[#090C13] border border-slate-700 focus:border-emerald-400 rounded-lg px-3 py-2 text-[11px] font-mono text-slate-100 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveServerUrl}
+                    className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-emerald-300 cursor-pointer shrink-0"
+                  >
+                    Save URL
+                  </button>
+                </div>
+                {serverUrlSavedMsg && (
+                  <p className="text-[11px] text-emerald-400">{serverUrlSavedMsg}</p>
+                )}
+              </div>
+            )}
           </form>
         ) : (
           <div className="space-y-5">

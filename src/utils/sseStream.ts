@@ -1,3 +1,5 @@
+import { BackendUnreachableError } from './apiUrl';
+
 export interface SsePhotoPayload {
   title?: string;
   prompt?: string;
@@ -22,24 +24,41 @@ export async function postSseStream(
   body: unknown,
   callbacks: SseCallbacks
 ): Promise<void> {
-  const resp = await fetch(url, {
-    method: 'POST',
-    credentials: 'include',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    },
-    body: JSON.stringify(body),
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify(body),
+    });
+  } catch (err) {
+    throw new BackendUnreachableError(
+      err instanceof Error ? err.message : 'Failed to reach backend server.'
+    );
+  }
 
-  const contentType = resp.headers.get('content-type') || '';
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+
+  // Detect 404 or HTML auth-wall redirects (e.g. unshared Cloud Run / proxy HTML page)
+  if (resp.status === 404 || (!contentType.includes('text/event-stream') && contentType.includes('text/html'))) {
+    throw new BackendUnreachableError(
+      `Backend server returned HTTP ${resp.status}.`
+    );
+  }
+
   if (!resp.ok || !contentType.includes('text/event-stream')) {
     let errMsg = 'AI request failed. Please try again.';
     try {
       const json = (await resp.json()) as { error?: string };
       if (json?.error) errMsg = json.error;
     } catch {
-      // ignore non-json
+      if (resp.status >= 500) {
+        throw new BackendUnreachableError(`Backend server unavailable (HTTP ${resp.status}).`);
+      }
     }
     callbacks.onError?.(errMsg);
     return;

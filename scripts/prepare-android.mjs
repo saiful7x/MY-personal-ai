@@ -125,7 +125,7 @@ if (fs.existsSync(path.dirname(fgDrawablePath))) {
   fs.writeFileSync(fgDrawablePath, fgXml, 'utf8');
 }
 
-// 4. Patch MainActivity.java to support dark background & WebView audio capture seamlessly
+// 4. Patch MainActivity.java to support dark background, cookies, DOM storage & WebView audio capture
 const mainActivityPath = path.join(
   ANDROID_DIR,
   'app/src/main/java/com/saiful69x/app/MainActivity.java'
@@ -135,6 +135,9 @@ if (fs.existsSync(mainActivityPath)) {
 
 import android.os.Bundle;
 import android.graphics.Color;
+import android.webkit.CookieManager;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -142,6 +145,20 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().getDecorView().setBackgroundColor(Color.parseColor("#080B13"));
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        if (this.bridge != null && this.bridge.getWebView() != null) {
+            WebView webView = this.bridge.getWebView();
+            CookieManager cookieManager = CookieManager.getInstance();
+            cookieManager.setAcceptCookie(true);
+            cookieManager.setAcceptThirdPartyCookies(webView, true);
+            WebSettings settings = webView.getSettings();
+            settings.setDomStorageEnabled(true);
+            settings.setMediaPlaybackRequiresUserGesture(false);
+        }
     }
 }
 `;
