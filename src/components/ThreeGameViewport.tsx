@@ -5,6 +5,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
 import {
   Camera,
   ChevronDown,
@@ -451,6 +452,17 @@ async function loadUploadedAssetObject(asset: UploadedGameAsset): Promise<{
           group.add(mesh);
           resolve({ object: group, animations: [] });
         },
+        undefined,
+        reject
+      );
+    });
+  }
+  if (ext === 'fbx') {
+    const loader = new FBXLoader();
+    return new Promise((resolve, reject) => {
+      loader.load(
+        asset.objectUrl,
+        (fbx) => resolve({ object: fbx, animations: fbx.animations || [] }),
         undefined,
         reject
       );

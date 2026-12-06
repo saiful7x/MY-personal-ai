@@ -2292,7 +2292,11 @@ app.post('/api/game-dev/chat/stream', async (req, res) => {
       assets = [],
     } = req.body as {
       track?: 'web' | '2d' | '3d';
-      messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      messages?: Array<{
+        role: 'user' | 'assistant';
+        content: string;
+        images?: Array<{ name?: string; mimeType?: string; dataBase64?: string }>;
+      }>;
       currentHtml?: string;
       currentThreeConfig?: Record<string, unknown> | null;
       assets?: Array<{
@@ -2407,14 +2411,31 @@ app.post('/api/game-dev/chat/stream', async (req, res) => {
       }
     }
 
+    systemInstruction += '\nREFERENCE PICTURE RULE: Whenever the user attaches a UI screenshot, concept art, or reference image, inspect its color palette, HUD design, environment atmosphere, props, camera angle, and gameplay layout carefully and faithfully recreate that visual & gameplay style.';
+
     const contents = messages.slice(-14).map((m, idx, arr) => {
       const isLastUser = idx === arr.length - 1 && m.role === 'user';
       const contextPrefix = isLastUser && extraContextParts.filter(Boolean).length > 0
         ? `${extraContextParts.filter(Boolean).join('\n\n')}\n\n[USER MESSAGE]\n`
         : '';
+      const parts: Array<
+        { text: string } | { inlineData: { mimeType: string; data: string } }
+      > = [{ text: `${contextPrefix}${String(m.content || '').slice(0, 12000)}` }];
+      if (Array.isArray(m.images)) {
+        for (const img of m.images.slice(0, 4)) {
+          if (typeof img?.dataBase64 === 'string' && img.dataBase64.length > 0) {
+            parts.push({
+              inlineData: {
+                mimeType: String(img.mimeType || 'image/png'),
+                data: img.dataBase64,
+              },
+            });
+          }
+        }
+      }
       return {
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: `${contextPrefix}${String(m.content || '').slice(0, 12000)}` }],
+        parts,
       };
     });
 

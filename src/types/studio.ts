@@ -217,10 +217,19 @@ export interface UploadedGameAsset {
   buffer?: ArrayBuffer;
 }
 
+export interface GameDevImageAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  previewUrl?: string;
+}
+
 export interface GameDevChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  images?: GameDevImageAttachment[];
   thinkingText?: string;
   isStreaming?: boolean;
   tokens?: number;

@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import {
   ArrowLeft,
   Box,
+  Camera,
   Check,
   Code2,
   Copy,
@@ -27,6 +28,7 @@ import {
   Trash2,
   Upload,
   Wrench,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -35,6 +37,7 @@ import {
   type GameAssetRole,
   type GameCharacterAction,
   type GameDevChatMessage,
+  type GameDevImageAttachment,
   type GameTrack,
   type GameVipRank,
   type StudioGlobalConfig,
@@ -287,6 +290,7 @@ export function GameDeveloperStudio({
   const [threePanelTab, setThreePanelTab] = useState<'chat' | 'files'>('chat');
   const [threeConfig, setThreeConfig] = useState<ThreeGameConfig>(DEFAULT_THREE_CONFIG);
   const [assets, setAssets] = useState<UploadedGameAsset[]>([]);
+  const [pendingImages, setPendingImages] = useState<GameDevImageAttachment[]>([]);
   const [secretDockOpen, setSecretDockOpen] = useState(false);
 
   const chatEndRef = useRef<HTMLDivElement | null>(null);
@@ -364,10 +368,10 @@ export function GameDeveloperStudio({
     for (const file of Array.from(fileList)) {
       const ext = (file.name.split('.').pop() || '').toLowerCase();
       const isImage = ['png', 'jpg', 'jpeg', 'webp'].includes(ext);
-      const isModel = ['glb', 'gltf', 'obj', 'stl'].includes(ext);
+      const isModel = ['glb', 'gltf', 'obj', 'stl', 'fbx'].includes(ext);
       if (!isImage && !isModel) {
         setError(
-          `Unsupported file "${file.name}". Upload .glb, .gltf, .obj, .stl 3D models or .png/.jpg/.webp textures.`
+          `Unsupported file "${file.name}". Upload .glb, .gltf, .fbx, .obj, .stl 3D models or .png/.jpg/.webp textures.`
         );
         continue;
       }
@@ -495,9 +499,54 @@ export function GameDeveloperStudio({
     }
   };
 
+  const handleAttachReferenceImages = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    setError('');
+    const nextImages: GameDevImageAttachment[] = [];
+
+    for (const file of Array.from(fileList).slice(0, 4)) {
+      if (!file.type.startsWith('image/')) {
+        setError(`"${file.name}" is not an image. Please select PNG, JPG, or WEBP reference pictures.`);
+        continue;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        setError(`Image "${file.name}" is larger than 10MB.`);
+        continue;
+      }
+      const dataBase64 = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = typeof reader.result === 'string' ? reader.result : '';
+          const idx = res.indexOf(',');
+          resolve(idx >= 0 ? res.slice(idx + 1) : res);
+        };
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(file);
+      });
+      if (!dataBase64) continue;
+      const previewUrl = URL.createObjectURL(file);
+      nextImages.push({
+        id: `ref_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name,
+        mimeType: file.type || 'image/png',
+        dataBase64,
+        previewUrl,
+      });
+    }
+
+    if (nextImages.length > 0) {
+      setPendingImages((prev) => [...prev, ...nextImages].slice(0, 4));
+    }
+  };
+
   const handleSendGameChat = async (overridePrompt?: string) => {
-    const text = (overridePrompt ?? promptInput).trim();
-    if (!text || streaming) return;
+    const rawText = (overridePrompt ?? promptInput).trim();
+    const attachedNow = overridePrompt ? [] : [...pendingImages];
+    if ((!rawText && attachedNow.length === 0) || streaming) return;
+
+    const text =
+      rawText ||
+      'Analyze the attached reference UI & game design picture(s) and build the game matching this exact visual style, layout, colors, and gameplay.';
 
     if (track === '3d' && !hasGameVip) {
       setError('3D Big Games requires an active 3D Game VIP Key.');
@@ -505,7 +554,10 @@ export function GameDeveloperStudio({
     }
 
     setError('');
-    if (!overridePrompt) setPromptInput('');
+    if (!overridePrompt) {
+      setPromptInput('');
+      setPendingImages([]);
+    }
     setStreaming(true);
 
     const activeTrack = track;
@@ -513,6 +565,7 @@ export function GameDeveloperStudio({
       id: makeMsgId(),
       role: 'user',
       content: text,
+      images: attachedNow.length > 0 ? attachedNow : undefined,
       createdAt: Date.now(),
     };
     const assistantMsgId = makeMsgId();
@@ -541,7 +594,15 @@ export function GameDeveloperStudio({
         '/api/game-dev/chat/stream',
         {
           track: activeTrack,
-          messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
+          messages: nextHistory.map((m) => ({
+            role: m.role,
+            content: m.content,
+            images: m.images?.map((img) => ({
+              name: img.name,
+              mimeType: img.mimeType,
+              dataBase64: img.dataBase64,
+            })),
+          })),
           currentHtml: trackHtml[activeTrack],
           currentThreeConfig: activeTrack === '3d' ? threeConfig : null,
           assets:
@@ -1000,18 +1061,18 @@ export function GameDeveloperStudio({
                         Game Files · AI Auto-Detect & Save
                       </h2>
                       <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                        আপনার ৩ডি মডেল (`.glb`, `.gltf`, `.obj`, `.stl`) বা টেক্সচার আপলোড করুন — AI অটো ডিটেক্ট করবে এটি Hero, Map, Enemy নাকি Prop, এবং সেই নামে সেভ করবে!
+                        আপনার ৩ডি মডেল (`.glb`, `.gltf`, `.fbx`, `.obj`, `.stl`) বা টেক্সচার আপলোড করুন — AI অটো ডিটেক্ট করবে এটি Hero, Map, Enemy নাকি Prop, এবং সেই নামে সেভ করবে!
                       </p>
                     </div>
                   </div>
 
                   <label className="w-full py-3 px-4 rounded-xl border border-dashed border-amber-400/50 bg-amber-500/10 hover:bg-amber-500/18 text-xs font-bold text-amber-200 flex items-center justify-center gap-2 cursor-pointer transition-colors">
                     <Upload className="w-4 h-4" />
-                    Upload 3D Models & Textures (AI Auto-Detect)
+                    Upload 3D Models (.glb/.fbx/.obj/.stl) & Textures
                     <input
                       type="file"
                       multiple
-                      accept=".glb,.gltf,.obj,.stl,.png,.jpg,.jpeg,.webp"
+                      accept=".glb,.gltf,.fbx,.obj,.stl,.png,.jpg,.jpeg,.webp"
                       onChange={(e) => {
                         handleUploadAndDetectFiles(e.target.files);
                         e.target.value = '';
@@ -1217,7 +1278,30 @@ export function GameDeveloperStudio({
                             }`}
                           >
                             {isUser ? (
-                              <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                              <div className="space-y-2">
+                                {msg.images && msg.images.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5">
+                                    {msg.images.map((img) =>
+                                      img.previewUrl ? (
+                                        <img
+                                          key={img.id}
+                                          src={img.previewUrl}
+                                          alt={img.name}
+                                          className="max-h-36 rounded-lg border border-white/15 object-cover"
+                                        />
+                                      ) : (
+                                        <span
+                                          key={img.id}
+                                          className="px-2 py-1 rounded bg-black/30 text-[10px] font-mono"
+                                        >
+                                          {img.name}
+                                        </span>
+                                      )
+                                    )}
+                                  </div>
+                                )}
+                                <p className="whitespace-pre-wrap break-words">{msg.content}</p>
+                              </div>
                             ) : (
                               <div className="space-y-2.5">
                                 {msg.isStreaming && !msg.content && (
@@ -1290,16 +1374,65 @@ export function GameDeveloperStudio({
                     </p>
                   )}
 
-                  {/* Quick Bug-Fix & Upload Toolbar */}
+                  {/* Pending Reference UI/Game Pictures Strip */}
+                  {pendingImages.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800 bg-[#080B13] p-2">
+                      {pendingImages.map((img) => (
+                        <div
+                          key={img.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#0D1320] px-2 py-1 text-[11px]"
+                        >
+                          {img.previewUrl && (
+                            <img
+                              src={img.previewUrl}
+                              alt={img.name}
+                              className="w-6 h-6 rounded object-cover"
+                            />
+                          )}
+                          <span className="max-w-[110px] truncate text-slate-200 font-mono text-[10px]">
+                            {img.name}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+                              setPendingImages((prev) => prev.filter((p) => p.id !== img.id));
+                            }}
+                            aria-label={`Remove ${img.name}`}
+                            className="text-slate-400 hover:text-rose-400 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Quick Bug-Fix, Reference Picture & 3D Upload Toolbar */}
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-400/40 bg-sky-500/12 hover:bg-sky-500/22 text-[11px] font-semibold text-sky-200 cursor-pointer">
+                      <Camera className="w-3 h-3" />
+                      Reference Pic
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/*"
+                        onChange={(e) => {
+                          handleAttachReferenceImages(e.target.files);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+
                     {track === '3d' && (
                       <label className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-400/40 bg-amber-500/12 hover:bg-amber-500/22 text-[11px] font-semibold text-amber-200 cursor-pointer">
                         <Upload className="w-3 h-3" />
-                        Add 3D Model
+                        Add 3D (.glb/.fbx)
                         <input
                           type="file"
                           multiple
-                          accept=".glb,.gltf,.obj,.stl,.png,.jpg,.jpeg,.webp"
+                          accept=".glb,.gltf,.fbx,.obj,.stl,.png,.jpg,.jpeg,.webp"
                           onChange={(e) => {
                             handleUploadAndDetectFiles(e.target.files);
                             e.target.value = '';
@@ -1346,14 +1479,14 @@ export function GameDeveloperStudio({
                       }}
                       placeholder={
                         track === '3d'
-                          ? 'Bolun ki game banabo, ba kono bug fix/change korte hole likhun...'
-                          : `Describe your ${track === '2d' ? '2D' : 'Web'} game or ask to fix bugs/change features...`
+                          ? 'Bolun ki game banabo, reference pic din, ba bug fix likhun...'
+                          : `Describe your ${track === '2d' ? '2D' : 'Web'} game or attach a UI/game picture...`
                       }
                       className="flex-1 resize-none bg-[#080B13] border border-slate-700 focus:border-emerald-400 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
                     />
                     <button
                       type="submit"
-                      disabled={streaming || !promptInput.trim()}
+                      disabled={streaming || (!promptInput.trim() && pendingImages.length === 0)}
                       className={`h-[40px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
                         track === '3d'
                           ? 'bg-gradient-to-r from-[#FDE68A] via-[#FBBF24] to-[#F59E0B] text-slate-950'
