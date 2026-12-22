@@ -27,9 +27,20 @@ import type {
 } from '../types/studio';
 import {
   getActiveApiBaseUrl,
+  isBackendUnreachableError,
   isStandaloneNativeApp,
   setCustomApiBaseUrl,
 } from '../utils/apiUrl';
+import {
+  localAdminChangePasscode,
+  localAdminCreateVipKey,
+  localAdminDeleteKey,
+  localAdminGetDashboard,
+  localAdminLogin,
+  localAdminSaveConfig,
+  localAdminToggleKeyStatus,
+  localAdminUpdateSession,
+} from '../utils/apkLocalStore';
 
 interface HiddenAdminModalProps {
   isOpen: boolean;
@@ -54,6 +65,7 @@ const MODE_LABELS: Array<{ id: StudioMode; label: string }> = [
   { id: 'coding_tutor', label: 'Learn Coding' },
   { id: 'general_chat', label: 'AI Chat' },
   { id: 'game_developer', label: 'Game Developer' },
+  { id: 'ai_agent', label: 'AI Agent' },
 ];
 
 const VIP_FEATURE_LABELS: Array<{ id: keyof VipFeatureFlags; label: string }> = [
@@ -130,6 +142,7 @@ export function HiddenAdminModal({
   const [panelError, setPanelError] = useState('');
   const [serverUrlDraft, setServerUrlDraft] = useState(() => getActiveApiBaseUrl());
   const [serverUrlSavedMsg, setServerUrlSavedMsg] = useState('');
+  const [apkLocalMode, setApkLocalMode] = useState(false);
   const isNativeApk = isStandaloneNativeApp();
 
   const checkAdminStatus = useCallback(async () => {
@@ -137,26 +150,44 @@ export function HiddenAdminModal({
       const resp = await fetch('/api/admin/status', {
         headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
       });
-      if (resp.ok) {
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.ok && contentType.includes('application/json')) {
         const data = (await resp.json()) as {
           needsClaim: boolean;
           hasEnvPasscode: boolean;
           authenticated: boolean;
         };
+        setApkLocalMode(false);
         setNeedsClaim(data.needsClaim);
         setHasEnvPasscode(data.hasEnvPasscode);
-        if (!data.authenticated && adminToken) {
+        if (!data.authenticated && adminToken && !adminToken.startsWith('apk_local_')) {
           setAdminToken(null);
         }
+        return;
+      }
+      if (isNativeApk) {
+        setApkLocalMode(true);
+        setNeedsClaim(false);
       }
     } catch {
-      // ignore
+      if (isNativeApk) {
+        setApkLocalMode(true);
+        setNeedsClaim(false);
+      }
     }
-  }, [adminToken]);
+  }, [adminToken, isNativeApk]);
 
   const loadDashboard = useCallback(async () => {
     if (!adminToken) return;
     setPanelError('');
+    if (apkLocalMode || adminToken.startsWith('apk_local_')) {
+      const localData = localAdminGetDashboard();
+      setConfigDraft(localData.config);
+      setKeys(localData.vipKeys);
+      setSessions(localData.sessions);
+      setStats(localData.stats);
+      return;
+    }
     try {
       const resp = await fetch('/api/admin/dashboard', {
         headers: { Authorization: `Bearer ${adminToken}` },
@@ -176,9 +207,18 @@ export function HiddenAdminModal({
       setSessions(data.sessions);
       setStats(data.stats);
     } catch {
-      setPanelError('Failed to load admin control dashboard.');
+      if (isNativeApk) {
+        setApkLocalMode(true);
+        const localData = localAdminGetDashboard();
+        setConfigDraft(localData.config);
+        setKeys(localData.vipKeys);
+        setSessions(localData.sessions);
+        setStats(localData.stats);
+      } else {
+        setPanelError('Failed to load admin control dashboard.');
+      }
     }
-  }, [adminToken]);
+  }, [adminToken, apkLocalMode, isNativeApk]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -198,6 +238,14 @@ export function HiddenAdminModal({
     setAuthError('');
     setLoadingAuth(true);
     try {
+      if (apkLocalMode) {
+        const res = await localAdminLogin(passcode);
+        setAdminToken(res.token);
+        setPasscode('');
+        setNeedsClaim(false);
+        return;
+      }
+
       const endpoint = needsClaim ? '/api/admin/claim' : '/api/admin/login';
       const resp = await fetch(endpoint, {
         method: 'POST',
@@ -208,6 +256,20 @@ export function HiddenAdminModal({
         },
         body: JSON.stringify({ passcode }),
       });
+
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (
+        isNativeApk &&
+        (resp.status === 404 || resp.status === 405 || !contentType.includes('application/json'))
+      ) {
+        setApkLocalMode(true);
+        const res = await localAdminLogin(passcode);
+        setAdminToken(res.token);
+        setPasscode('');
+        setNeedsClaim(false);
+        return;
+      }
+
       const data = (await resp.json()) as { token?: string; error?: string };
       if (!resp.ok || !data.token) {
         setAuthError(data.error || 'Invalid passcode.');
@@ -216,11 +278,22 @@ export function HiddenAdminModal({
       setAdminToken(data.token);
       setPasscode('');
       setNeedsClaim(false);
-    } catch {
+    } catch (err) {
+      if (isNativeApk && isBackendUnreachableError(err)) {
+        try {
+          setApkLocalMode(true);
+          const res = await localAdminLogin(passcode);
+          setAdminToken(res.token);
+          setPasscode('');
+          setNeedsClaim(false);
+          return;
+        } catch (localErr) {
+          setAuthError(localErr instanceof Error ? localErr.message : 'Invalid passcode.');
+          return;
+        }
+      }
       setAuthError(
-        isNativeApk
-          ? 'Could not reach backend server. Ensure your deployed server URL below is live and reachable.'
-          : 'Network error verifying passcode.'
+        err instanceof Error ? err.message : 'Invalid passcode.'
       );
     } finally {
       setLoadingAuth(false);
@@ -229,9 +302,23 @@ export function HiddenAdminModal({
 
   const handleSaveServerUrl = () => {
     setCustomApiBaseUrl(serverUrlDraft);
-    setServerUrlSavedMsg('Server URL updated! Retrying connection...');
+    setApkLocalMode(false);
+    setServerUrlSavedMsg(
+      serverUrlDraft.trim()
+        ? 'Server URL updated! Checking connection...'
+        : 'Cleared! Using Built-in APK Local Mode.'
+    );
     setTimeout(() => setServerUrlSavedMsg(''), 2500);
     checkAdminStatus();
+  };
+
+  const handleClearServerUrl = () => {
+    setServerUrlDraft('');
+    setCustomApiBaseUrl('');
+    setApkLocalMode(true);
+    setAuthError('');
+    setServerUrlSavedMsg('Cleared! Built-in APK Mode active — enter SAIFUL above.');
+    setTimeout(() => setServerUrlSavedMsg(''), 3000);
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
@@ -241,6 +328,14 @@ export function HiddenAdminModal({
     setPanelMsg('');
     setPanelError('');
     try {
+      if (apkLocalMode || adminToken.startsWith('apk_local_')) {
+        const saved = localAdminSaveConfig(configDraft);
+        setConfigDraft(saved);
+        onConfigUpdated(saved);
+        setPanelMsg('All app settings, photo quotas, and features saved locally in APK.');
+        await loadDashboard();
+        return;
+      }
       const resp = await fetch('/api/admin/config', {
         method: 'PUT',
         headers: {
@@ -274,6 +369,35 @@ export function HiddenAdminModal({
     try {
       const parsedLimit = Number(keyLimit);
       const parsedHours = keyDurationHours === 'lifetime' ? null : Number(keyDurationHours);
+
+      if (apkLocalMode || adminToken.startsWith('apk_local_')) {
+        const created = localAdminCreateVipKey({
+          keyType: newKeyType,
+          gameRank: newKeyType === 'game_vip' ? newGameRank : undefined,
+          durationHours:
+            parsedHours !== null && Number.isFinite(parsedHours) && parsedHours > 0
+              ? parsedHours
+              : null,
+          customCode: customCode.trim() || undefined,
+          note: keyNote.trim() || undefined,
+          dailyLimit: Number.isFinite(parsedLimit) && parsedLimit >= 10000 ? parsedLimit : undefined,
+        });
+        setCustomCode('');
+        setKeyNote('');
+        setKeyLimit('');
+        const createdRankLabel =
+          created.gameRank === 'ultra_vip'
+            ? '3D Game Ultra VIP'
+            : created.gameRank === 'vip_max'
+            ? '3D Game VIP Max'
+            : '3D Game VIP';
+        setPanelMsg(
+          `Created ${created.keyType === 'game_vip' ? createdRankLabel : 'Chat VIP'} key: ${created.code} (${formatDurationLabel(created.durationHours)})`
+        );
+        await loadDashboard();
+        return;
+      }
+
       const resp = await fetch('/api/admin/vip-keys', {
         method: 'POST',
         headers: {
@@ -310,8 +434,8 @@ export function HiddenAdminModal({
         `Created ${data.key.keyType === 'game_vip' ? createdRankLabel : 'Chat VIP'} key: ${data.key.code} (${formatDurationLabel(data.key.durationHours)})`
       );
       await loadDashboard();
-    } catch {
-      setPanelError('Network error creating VIP key.');
+    } catch (err) {
+      setPanelError(err instanceof Error ? err.message : 'Network error creating VIP key.');
     } finally {
       setCreatingKey(false);
     }
@@ -320,6 +444,11 @@ export function HiddenAdminModal({
   const handleToggleKeyStatus = async (item: VipKeyItem) => {
     if (!adminToken) return;
     const nextStatus = item.status === 'active' ? 'revoked' : 'active';
+    if (apkLocalMode || adminToken.startsWith('apk_local_')) {
+      localAdminToggleKeyStatus(item.code, nextStatus);
+      await loadDashboard();
+      return;
+    }
     await fetch(`/api/admin/vip-keys/${encodeURIComponent(item.code)}`, {
       method: 'PATCH',
       headers: {
@@ -333,6 +462,11 @@ export function HiddenAdminModal({
 
   const handleDeleteKey = async (code: string) => {
     if (!adminToken) return;
+    if (apkLocalMode || adminToken.startsWith('apk_local_')) {
+      localAdminDeleteKey(code);
+      await loadDashboard();
+      return;
+    }
     await fetch(`/api/admin/vip-keys/${encodeURIComponent(code)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${adminToken}` },
@@ -353,6 +487,12 @@ export function HiddenAdminModal({
     }
   ) => {
     if (!adminToken) return;
+    if (apkLocalMode || adminToken.startsWith('apk_local_')) {
+      const updated = localAdminUpdateSession(sid, payload);
+      onSessionUpdated(updated);
+      await loadDashboard();
+      return;
+    }
     const resp = await fetch(`/api/admin/sessions/${encodeURIComponent(sid)}`, {
       method: 'PATCH',
       headers: {
@@ -373,6 +513,16 @@ export function HiddenAdminModal({
     if (!adminToken) return;
     setPanelMsg('');
     setPanelError('');
+    if (apkLocalMode || adminToken.startsWith('apk_local_')) {
+      try {
+        await localAdminChangePasscode(newPasscode);
+        setNewPasscode('');
+        setPanelMsg('Local APK admin passcode updated.');
+      } catch (err) {
+        setPanelError(err instanceof Error ? err.message : 'Could not update passcode.');
+      }
+      return;
+    }
     const resp = await fetch('/api/admin/change-passcode', {
       method: 'POST',
       headers: {
@@ -391,11 +541,15 @@ export function HiddenAdminModal({
   };
 
   const handleLockAdmin = async () => {
-    if (adminToken) {
-      await fetch('/api/admin/logout', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
-      }).catch(() => {});
+    if (adminToken && !apkLocalMode && !adminToken.startsWith('apk_local_')) {
+      try {
+        await fetch('/api/admin/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+      } catch {
+        // ignore
+      }
     }
     setAdminToken(null);
     onClose();
@@ -419,11 +573,16 @@ export function HiddenAdminModal({
       <div className="max-w-4xl w-full max-h-[92vh] overflow-y-auto term-scroll rounded-2xl border border-slate-800 bg-[#0F1420] p-5 sm:p-6 space-y-5 shadow-2xl">
         {/* Top Bar */}
         <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 flex-wrap">
             <Lock className="w-4 h-4 text-amber-400" />
             <h2 className="text-sm sm:text-base font-bold text-slate-100">
               Master Control Panel
             </h2>
+            {apkLocalMode && (
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-semibold text-emerald-300">
+                APK Local Mode
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {adminToken && (
@@ -450,7 +609,9 @@ export function HiddenAdminModal({
         {!adminToken ? (
           <form onSubmit={handlePasscodeSubmit} className="space-y-3.5 max-w-md mx-auto py-4">
             <p className="text-xs text-slate-300 leading-relaxed">
-              {needsClaim
+              {apkLocalMode
+                ? 'APK Local Mode active: Enter your admin passcode (SAIFUL) to unlock device controls, VIP keys, and 3D Game VIP keys.'
+                : needsClaim
                 ? 'First-run setup: Set your private admin passcode to control AI settings, VIP keys, photo quotas, and 3D Game VIP keys (or set ADMIN_PASSCODE in Settings > Secrets).'
                 : 'Enter your admin passcode to unlock full app control.'}
             </p>
@@ -479,24 +640,36 @@ export function HiddenAdminModal({
             {isNativeApk && (
               <div className="pt-3 mt-2 border-t border-slate-800 space-y-2">
                 <label className="block text-[11px] font-semibold text-slate-300">
-                  Live Server URL (APK Backend Connection)
+                  Live Server URL (Optional — Render / Cloud Run / Railway)
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <input
                     type="url"
                     value={serverUrlDraft}
                     onChange={(e) => setServerUrlDraft(e.target.value)}
-                    placeholder="https://your-deployed-server.run.app"
-                    className="flex-1 bg-[#090C13] border border-slate-700 focus:border-emerald-400 rounded-lg px-3 py-2 text-[11px] font-mono text-slate-100 focus:outline-none"
+                    placeholder="Leave empty for Built-in APK Mode"
+                    className="flex-1 min-w-[180px] bg-[#090C13] border border-slate-700 focus:border-emerald-400 rounded-lg px-3 py-2 text-[11px] font-mono text-slate-100 focus:outline-none"
                   />
                   <button
                     type="button"
                     onClick={handleSaveServerUrl}
                     className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-emerald-300 cursor-pointer shrink-0"
                   >
-                    Save URL
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClearServerUrl}
+                    className="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-300 cursor-pointer shrink-0"
+                  >
+                    Clear
                   </button>
                 </div>
+                {/github\.io/i.test(serverUrlDraft) && (
+                  <p className="text-[11px] text-amber-300 leading-relaxed">
+                    GitHub Pages (github.io) শুধু static site, এখানে Node.js server চলে না। এটি Clear করে বিল্ট-ইন APK মোড ব্যবহার করুন (অথবা Render/Cloud Run URL দিন)।
+                  </p>
+                )}
                 {serverUrlSavedMsg && (
                   <p className="text-[11px] text-emerald-400">{serverUrlSavedMsg}</p>
                 )}

@@ -50,6 +50,7 @@ import {
   isBackendUnreachableError,
   isStandaloneNativeApp,
 } from '../utils/apiUrl';
+import { localRedeemGameVipKey } from '../utils/apkLocalStore';
 import { postSseStream } from '../utils/sseStream';
 import { ThreeGameViewport } from './ThreeGameViewport';
 
@@ -345,6 +346,18 @@ export function GameDeveloperStudio({
         },
         body: JSON.stringify({ keyCode: clean }),
       });
+
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (
+        isStandaloneNativeApp() &&
+        (resp.status === 404 || resp.status === 405 || !contentType.includes('application/json'))
+      ) {
+        const localRes = localRedeemGameVipKey(clean);
+        setGameKeyInput('');
+        onSessionUpdated(localRes.session);
+        return;
+      }
+
       const data = (await resp.json()) as {
         ok?: boolean;
         session?: StudioSessionState;
@@ -356,7 +369,20 @@ export function GameDeveloperStudio({
       }
       setGameKeyInput('');
       onSessionUpdated(data.session);
-    } catch {
+    } catch (err) {
+      if (isStandaloneNativeApp() && isBackendUnreachableError(err)) {
+        try {
+          const localRes = localRedeemGameVipKey(clean);
+          setGameKeyInput('');
+          onSessionUpdated(localRes.session);
+          return;
+        } catch (localErr) {
+          setRedeemError(
+            localErr instanceof Error ? localErr.message : 'Invalid 3D Game VIP key.'
+          );
+          return;
+        }
+      }
       setRedeemError('Network error validating 3D Game VIP key.');
     } finally {
       setRedeemingKey(false);

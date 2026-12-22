@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookmarkPlus,
+  Bot,
   Brain,
   Camera,
   Check,
@@ -78,6 +79,10 @@ import {
   isBackendUnreachableError,
   isStandaloneNativeApp,
 } from './utils/apiUrl';
+import {
+  getLocalApkStudioState,
+  localRecordTokenUsage,
+} from './utils/apkLocalStore';
 import { postSseStream } from './utils/sseStream';
 import { rasterizeSvgToPng } from './utils/svgRasterizer';
 import { StudioSidebar } from './components/StudioSidebar';
@@ -89,6 +94,7 @@ import { VoiceRecorderBar } from './components/VoiceRecorderBar';
 import { AiVoiceCallModal } from './components/AiVoiceCallModal';
 import { VipGamesModal } from './components/VipGamesModal';
 import { GameDeveloperStudio } from './components/GameDeveloperStudio';
+import { AiAgentStudio } from './components/AiAgentStudio';
 
 const PROMPT_VAULT_KEY = 'saiful69x_vip_prompt_vault_v1';
 
@@ -108,6 +114,7 @@ const FALLBACK_CONFIG: StudioGlobalConfig = {
   vipPhotoLimit: DEFAULT_VIP_PHOTO_LIMIT,
   vipPhotoWindowHours: DEFAULT_VIP_PHOTO_WINDOW_HOURS,
   gameDeveloperEnabled: true,
+  aiAgentEnabled: true,
   defaultThinkingMode: 'fast',
   enabledModes: {
     app_builder: true,
@@ -115,6 +122,7 @@ const FALLBACK_CONFIG: StudioGlobalConfig = {
     coding_tutor: true,
     general_chat: true,
     game_developer: true,
+    ai_agent: true,
   },
   vipFeatures: {
     ttsVoiceReply: true,
@@ -203,6 +211,11 @@ const MODE_META: Record<
   game_developer: {
     title: 'Game Developer Studio',
     subtitle: 'Build Web Games, 2D Canvas Games & VIP 3D Big Games with custom models',
+    prompts: [],
+  },
+  ai_agent: {
+    title: 'AI Agent',
+    subtitle: 'Autonomous operator for scheduled tasks, Gmail, Calendar, Tasks, Drive & custom apps',
     prompts: [],
   },
 };
@@ -312,7 +325,8 @@ export default function App() {
   const loadStudioState = useCallback(async () => {
     try {
       const resp = await fetch('/api/studio/state', { credentials: 'include' });
-      if (resp.ok) {
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.ok && contentType.includes('application/json')) {
         const data = (await resp.json()) as {
           config: StudioGlobalConfig;
           session: StudioSessionState;
@@ -320,9 +334,21 @@ export default function App() {
         setConfig(data.config);
         setSession(data.session);
         setThinkingMode(data.config.defaultThinkingMode || 'fast');
+        return;
+      }
+      if (isStandaloneNativeApp()) {
+        const localData = getLocalApkStudioState();
+        setConfig(localData.config);
+        setSession(localData.session);
+        setThinkingMode(localData.config.defaultThinkingMode || 'fast');
       }
     } catch {
-      // keep fallback
+      if (isStandaloneNativeApp()) {
+        const localData = getLocalApkStudioState();
+        setConfig(localData.config);
+        setSession(localData.session);
+        setThinkingMode(localData.config.defaultThinkingMode || 'fast');
+      }
     } finally {
       setStudioReady(true);
     }
@@ -341,6 +367,7 @@ export default function App() {
           'coding_tutor',
           'general_chat',
           'game_developer',
+          'ai_agent',
         ] as StudioMode[]
       ).find((m) => config.enabledModes[m]);
       if (firstEnabled) setActiveMode(firstEnabled);
@@ -905,10 +932,12 @@ export default function App() {
             customSystemInstruction: config.customSystemInstruction,
             thinkingMode,
           });
+          const updatedSession = localRecordTokenUsage(fallback.totalTokens);
           streamedText = fallback.text;
           finalPayload = {
             text: fallback.text,
             totalTokens: fallback.totalTokens,
+            session: updatedSession,
           };
         } else {
           throw streamCatchErr;
@@ -1107,6 +1136,11 @@ export default function App() {
 
   const isIsolatedGameStudio =
     activeMode === 'game_developer' && config.gameDeveloperEnabled;
+  const isIsolatedAgentStudio =
+    activeMode === 'ai_agent' &&
+    config.enabledModes.ai_agent &&
+    config.aiAgentEnabled !== false;
+  const isIsolatedWorkspace = isIsolatedGameStudio || isIsolatedAgentStudio;
 
   return (
     <div
@@ -1117,7 +1151,7 @@ export default function App() {
           : 'bg-[#080B13] text-slate-100'
       }`}
     >
-      {!isIsolatedGameStudio && (
+      {!isIsolatedWorkspace && (
         <>
           {/* Top Bar */}
           <header
@@ -1162,6 +1196,21 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+
+          {/* AI Agent Studio Shortcut */}
+          {config.enabledModes.ai_agent && config.aiAgentEnabled !== false && (
+            <button
+              type="button"
+              onClick={() =>
+                setActiveMode((prev) => (prev === 'ai_agent' ? 'app_builder' : 'ai_agent'))
+              }
+              title="AI Agent (Tasks, Gmail, Calendar, Drive & Connected Apps)"
+              className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer bg-emerald-500/12 border-emerald-500/35 text-emerald-200 hover:bg-emerald-500/20"
+            >
+              <Bot className="w-3.5 h-3.5 text-emerald-400" />
+              <span className="hidden sm:inline">Agent</span>
+            </button>
+          )}
 
           {/* Game Developer Studio Shortcut */}
           {config.gameDeveloperEnabled && config.enabledModes.game_developer && (
@@ -1378,9 +1427,9 @@ export default function App() {
         </>
       )}
 
-      {/* Main 3-Zone Workspace (100% Isolated when Game Developer Studio is active) */}
+      {/* Main 3-Zone Workspace (100% Isolated when Game Dev or AI Agent Studio is active) */}
       <div className="flex-1 min-h-0 flex">
-        {!isIsolatedGameStudio && (
+        {!isIsolatedWorkspace && (
           <StudioSidebar
             user={user}
             config={config}
@@ -1403,7 +1452,7 @@ export default function App() {
           />
         )}
 
-        {/* Isolated Game Developer Studio OR Chat + Preview Split */}
+        {/* Isolated Game Developer Studio, AI Agent Studio, OR Chat + Preview Split */}
         {isIsolatedGameStudio ? (
           <GameDeveloperStudio
             config={config}
@@ -1413,6 +1462,17 @@ export default function App() {
               setActiveMode('general_chat');
               handleRequireVipForAction(label);
             }}
+            onBackToChat={() => {
+              setActiveMode('app_builder');
+              setMobileView('chat');
+            }}
+          />
+        ) : isIsolatedAgentStudio ? (
+          <AiAgentStudio
+            config={config}
+            session={session}
+            onSessionUpdated={(s) => setSession(s)}
+            onOpenGitHub={() => setGithubModalOpen(true)}
             onBackToChat={() => {
               setActiveMode('app_builder');
               setMobileView('chat');

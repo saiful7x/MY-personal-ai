@@ -206,7 +206,7 @@ async function streamGeminiWithFallback(
 // ---------------------------------------------------------------------------
 // Types & Persistent Non-Secret Studio State
 // ---------------------------------------------------------------------------
-type StudioMode = 'app_builder' | 'website_maker' | 'coding_tutor' | 'general_chat' | 'game_developer';
+type StudioMode = 'app_builder' | 'website_maker' | 'coding_tutor' | 'general_chat' | 'game_developer' | 'ai_agent';
 type PlanTier = 'normal' | 'vip';
 type KeyType = 'chat_vip' | 'game_vip';
 type GameVipRank = 'none' | 'vip' | 'vip_max' | 'ultra_vip';
@@ -244,6 +244,7 @@ interface StudioGlobalConfig {
   vipPhotoLimit: number;
   vipPhotoWindowHours: number;
   gameDeveloperEnabled: boolean;
+  aiAgentEnabled?: boolean;
   defaultThinkingMode: 'fast' | 'deep';
   enabledModes: Record<StudioMode, boolean>;
   vipFeatures: VipFeatureFlags;
@@ -287,10 +288,57 @@ interface VipKeyItem {
   redeemedAt?: number;
 }
 
+type ServerAgentActionType =
+  | 'gmail_send'
+  | 'gmail_draft'
+  | 'calendar_event'
+  | 'google_task'
+  | 'drive_file'
+  | 'webhook'
+  | 'local_note';
+
+type ServerAgentTaskStatus =
+  | 'scheduled'
+  | 'running'
+  | 'awaiting_confirmation'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+interface ServerAgentTask {
+  id: string;
+  title: string;
+  instruction: string;
+  actionType: ServerAgentActionType;
+  runAt: number;
+  status: ServerAgentTaskStatus;
+  recipientEmail?: string;
+  subject?: string;
+  eventStartIso?: string;
+  eventEndIso?: string;
+  webhookId?: string;
+  generatedOutput?: string;
+  executionReceipt?: string;
+  errorMessage?: string;
+  createdAt: number;
+  updatedAt: number;
+  executedAt?: number;
+}
+
+interface ServerAgentActivityLog {
+  id: string;
+  action: string;
+  detail: string;
+  status: 'info' | 'success' | 'pending' | 'error';
+  createdAt: number;
+}
+
 interface PersistedStudioState {
   config: StudioGlobalConfig;
   vipKeys: Record<string, VipKeyItem>;
   sessions: Record<string, StudioSessionState>;
+  agentTasks?: Record<string, ServerAgentTask[]>;
+  agentLogs?: Record<string, ServerAgentActivityLog[]>;
   adminHash?: { salt: string; hash: string };
 }
 
@@ -317,6 +365,7 @@ const DEFAULT_CONFIG: StudioGlobalConfig = {
   vipPhotoLimit: 50,
   vipPhotoWindowHours: 5,
   gameDeveloperEnabled: true,
+  aiAgentEnabled: true,
   defaultThinkingMode: 'fast',
   enabledModes: {
     app_builder: true,
@@ -324,6 +373,7 @@ const DEFAULT_CONFIG: StudioGlobalConfig = {
     coding_tutor: true,
     general_chat: true,
     game_developer: true,
+    ai_agent: true,
   },
   vipFeatures: {
     ttsVoiceReply: true,
@@ -382,6 +432,10 @@ function loadStudioState(): PersistedStudioState {
         },
         vipKeys: normalizedKeys,
         sessions: normalizedSessions,
+        agentTasks:
+          parsed.agentTasks && typeof parsed.agentTasks === 'object' ? parsed.agentTasks : {},
+        agentLogs:
+          parsed.agentLogs && typeof parsed.agentLogs === 'object' ? parsed.agentLogs : {},
         adminHash:
           parsed.adminHash && parsed.adminHash.salt && parsed.adminHash.hash
             ? parsed.adminHash
@@ -682,6 +736,12 @@ function getSystemInstruction(mode: StudioMode, isVip: boolean): string {
         `You are ${aiName} Game Architect, specializing in Web Games, 2D Canvas Games, and Three.js 3D Games.`,
         'Build complete playable games with clean state machines, keyboard & touch controls, Web Audio SFX, and instant standalone index.html previews.',
       ].join(' ');
+    case 'ai_agent':
+      return [
+        identityRule,
+        `You are ${aiName} Autonomous AI Agent.`,
+        'Act proactively on the user’s instructions using available tools to schedule future tasks, draft/prepare letters and emails, manage Google Calendar events, Google Tasks, and Google Drive files.',
+      ].join(' ');
     default:
       return [
         identityRule,
@@ -870,6 +930,7 @@ app.post('/api/ai/chat', async (req, res) => {
       'coding_tutor',
       'general_chat',
       'game_developer',
+      'ai_agent',
     ];
     const safeMode: StudioMode = allowedModes.includes(mode) ? mode : 'general_chat';
 
@@ -1020,6 +1081,7 @@ app.post('/api/ai/chat/stream', async (req, res) => {
       'coding_tutor',
       'general_chat',
       'game_developer',
+      'ai_agent',
     ];
     const safeMode: StudioMode = allowedModes.includes(mode) ? mode : 'general_chat';
 
@@ -2747,11 +2809,14 @@ app.put('/api/admin/config', (req, res) => {
   }
 
   if (body.enabledModes && typeof body.enabledModes === 'object') {
-    (['app_builder', 'website_maker', 'coding_tutor', 'general_chat', 'game_developer'] as StudioMode[]).forEach((m) => {
+    (['app_builder', 'website_maker', 'coding_tutor', 'general_chat', 'game_developer', 'ai_agent'] as StudioMode[]).forEach((m) => {
       if (typeof body.enabledModes?.[m] === 'boolean') {
         cfg.enabledModes[m] = body.enabledModes[m]!;
       }
     });
+  }
+  if (typeof body.aiAgentEnabled === 'boolean') {
+    cfg.aiAgentEnabled = body.aiAgentEnabled;
   }
 
   if (body.vipFeatures && typeof body.vipFeatures === 'object') {
@@ -3231,7 +3296,790 @@ app.post('/api/github/push', async (req, res) => {
 // ---------------------------------------------------------------------------
 // HTTP Server + VIP Live AI Voice Call WebSocket Bridge + Vite Middleware
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Autonomous AI Agent (Tool Calling, Scheduled Tasks, Background Composer)
+// ---------------------------------------------------------------------------
+function ensureAgentStore(sessionId: string): {
+  tasks: ServerAgentTask[];
+  logs: ServerAgentActivityLog[];
+} {
+  if (!studioState.agentTasks) studioState.agentTasks = {};
+  if (!studioState.agentLogs) studioState.agentLogs = {};
+  if (!Array.isArray(studioState.agentTasks[sessionId])) {
+    studioState.agentTasks[sessionId] = [];
+  }
+  if (!Array.isArray(studioState.agentLogs[sessionId])) {
+    studioState.agentLogs[sessionId] = [];
+  }
+  return {
+    tasks: studioState.agentTasks[sessionId],
+    logs: studioState.agentLogs[sessionId],
+  };
+}
+
+function appendAgentLog(
+  sessionId: string,
+  action: string,
+  detail: string,
+  status: ServerAgentActivityLog['status']
+) {
+  const { logs } = ensureAgentStore(sessionId);
+  logs.unshift({
+    id: `log_${crypto.randomBytes(6).toString('hex')}`,
+    action: action.slice(0, 80),
+    detail: detail.slice(0, 320),
+    status,
+    createdAt: Date.now(),
+  });
+  if (logs.length > 80) logs.length = 80;
+}
+
+function isAllowedPublicWebhookUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      host === '0.0.0.0' ||
+      host === '::1'
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function generateScheduledTaskOutput(task: ServerAgentTask): Promise<string> {
+  const { aiName, creatorName } = studioState.config;
+  const prompt = [
+    `You are ${aiName} Autonomous AI Agent created by ${creatorName} Sir.`,
+    `A scheduled user task is now due for execution.`,
+    `Task Title: ${task.title}`,
+    `Action Type: ${task.actionType}`,
+    task.recipientEmail ? `Recipient: ${task.recipientEmail}` : '',
+    task.subject ? `Subject: ${task.subject}` : '',
+    `User Instruction: ${task.instruction}`,
+    `Write the complete, polished, ready-to-send/ready-to-save content (e.g., full formal letter, email body, document, or clear actionable summary) in the EXACT same language the user used (Bangla, Banglish, or English). Do NOT include markdown meta-commentary outside the deliverable.`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-helium',
+    input: prompt,
+    store: false,
+  });
+
+  const text = (interaction.output_text || '').trim();
+  if (!text) {
+    throw new Error('Agent could not generate content for this task.');
+  }
+  return text.slice(0, 18000);
+}
+
+const runningAgentTaskIds = new Set<string>();
+
+async function runSingleAgentTask(sessionId: string, task: ServerAgentTask): Promise<ServerAgentTask> {
+  if (runningAgentTaskIds.has(task.id)) return task;
+  runningAgentTaskIds.add(task.id);
+  task.status = 'running';
+  task.updatedAt = Date.now();
+  saveStudioState();
+
+  try {
+    const generated = await generateScheduledTaskOutput(task);
+    task.generatedOutput = generated;
+    task.executedAt = Date.now();
+    task.updatedAt = Date.now();
+    task.errorMessage = undefined;
+
+    if (task.actionType === 'local_note') {
+      task.status = 'completed';
+      task.executionReceipt = 'Generated and saved inside AI Agent.';
+      appendAgentLog(sessionId, 'Scheduled task completed', `${task.title} is ready.`, 'success');
+    } else {
+      task.status = 'awaiting_confirmation';
+      task.executionReceipt = `Content prepared. Ready for your confirmation to execute (${task.actionType.replace('_', ' ')}).`;
+      appendAgentLog(
+        sessionId,
+        'Prepared for approval',
+        `${task.title} is ready — click Confirm to send/save to linked app.`,
+        'pending'
+      );
+    }
+    saveStudioState();
+    return task;
+  } catch (err) {
+    task.status = 'failed';
+    task.errorMessage = formatFriendlyAiError(err);
+    task.updatedAt = Date.now();
+    appendAgentLog(sessionId, 'Scheduled task failed', `${task.title}: ${task.errorMessage}`, 'error');
+    saveStudioState();
+    return task;
+  } finally {
+    runningAgentTaskIds.delete(task.id);
+  }
+}
+
+let schedulerTimer: NodeJS.Timeout | null = null;
+function startAgentSchedulerLoop() {
+  if (schedulerTimer) return;
+  schedulerTimer = setInterval(async () => {
+    const now = Date.now();
+    const allTasks = studioState.agentTasks || {};
+    for (const [sid, list] of Object.entries(allTasks)) {
+      if (!Array.isArray(list)) continue;
+      for (const task of list) {
+        if (
+          task.status === 'scheduled' &&
+          task.runAt <= now &&
+          !runningAgentTaskIds.has(task.id)
+        ) {
+          void runSingleAgentTask(sid, task);
+        }
+      }
+    }
+  }, 15_000);
+}
+
+app.get('/api/agent/state', (req, res) => {
+  const session = getOrCreateStudioSession(req, res);
+  const { tasks, logs } = ensureAgentStore(session.sessionId);
+  res.json({
+    tasks: [...tasks].sort((a, b) => b.createdAt - a.createdAt),
+    logs: [...logs].sort((a, b) => b.createdAt - a.createdAt),
+  });
+});
+
+app.post('/api/agent/tasks', (req, res) => {
+  const session = getOrCreateStudioSession(req, res);
+  const { tasks } = ensureAgentStore(session.sessionId);
+  const body = (req.body || {}) as Partial<ServerAgentTask> & { runAtIso?: string };
+  const title = String(body.title || '').trim().slice(0, 120);
+  const instruction = String(body.instruction || '').trim().slice(0, 4000);
+  if (!title || !instruction) {
+    res.status(400).json({ error: 'Task title and instruction are required.' });
+    return;
+  }
+
+  const allowedActionTypes: ServerAgentActionType[] = [
+    'gmail_send',
+    'gmail_draft',
+    'calendar_event',
+    'google_task',
+    'drive_file',
+    'webhook',
+    'local_note',
+  ];
+  const actionType: ServerAgentActionType = allowedActionTypes.includes(
+    body.actionType as ServerAgentActionType
+  )
+    ? (body.actionType as ServerAgentActionType)
+    : 'local_note';
+
+  let runAt = typeof body.runAt === 'number' && Number.isFinite(body.runAt) ? body.runAt : NaN;
+  if (Number.isNaN(runAt) && typeof body.runAtIso === 'string') {
+    const parsed = new Date(body.runAtIso).getTime();
+    if (Number.isFinite(parsed)) runAt = parsed;
+  }
+  if (Number.isNaN(runAt)) {
+    runAt = Date.now() + 24 * 3600_000;
+  }
+
+  const now = Date.now();
+  const task: ServerAgentTask = {
+    id: `tsk_${crypto.randomBytes(6).toString('hex')}`,
+    title,
+    instruction,
+    actionType,
+    runAt,
+    status: 'scheduled',
+    recipientEmail: body.recipientEmail ? String(body.recipientEmail).trim().slice(0, 160) : undefined,
+    subject: body.subject ? String(body.subject).trim().slice(0, 180) : undefined,
+    eventStartIso: body.eventStartIso ? String(body.eventStartIso).slice(0, 40) : undefined,
+    eventEndIso: body.eventEndIso ? String(body.eventEndIso).slice(0, 40) : undefined,
+    webhookId: body.webhookId ? String(body.webhookId).slice(0, 64) : undefined,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  tasks.unshift(task);
+  if (tasks.length > 60) tasks.length = 60;
+  appendAgentLog(
+    session.sessionId,
+    'Task scheduled',
+    `${task.title} (${actionType.replace('_', ' ')}) for ${new Date(task.runAt).toLocaleString()}`,
+    'info'
+  );
+  saveStudioState();
+  res.json({ task });
+});
+
+app.post('/api/agent/tasks/:id/run-now', async (req, res) => {
+  const session = getOrCreateStudioSession(req, res);
+  const { tasks } = ensureAgentStore(session.sessionId);
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: 'Task not found.' });
+    return;
+  }
+  const updated = await runSingleAgentTask(session.sessionId, task);
+  res.json({ task: updated });
+});
+
+app.patch('/api/agent/tasks/:id', (req, res) => {
+  const session = getOrCreateStudioSession(req, res);
+  const { tasks } = ensureAgentStore(session.sessionId);
+  const task = tasks.find((t) => t.id === req.params.id);
+  if (!task) {
+    res.status(404).json({ error: 'Task not found.' });
+    return;
+  }
+  const body = (req.body || {}) as Partial<ServerAgentTask>;
+  const allowedStatuses: ServerAgentTaskStatus[] = [
+    'scheduled',
+    'awaiting_confirmation',
+    'completed',
+    'failed',
+    'cancelled',
+  ];
+  if (body.status && allowedStatuses.includes(body.status)) {
+    task.status = body.status;
+  }
+  if (typeof body.executionReceipt === 'string') {
+    task.executionReceipt = body.executionReceipt.slice(0, 320);
+  }
+  if (typeof body.errorMessage === 'string') {
+    task.errorMessage = body.errorMessage.slice(0, 320);
+  }
+  if (typeof body.generatedOutput === 'string') {
+    task.generatedOutput = body.generatedOutput.slice(0, 18000);
+  }
+  task.updatedAt = Date.now();
+  if (task.status === 'completed') {
+    task.executedAt = Date.now();
+    appendAgentLog(session.sessionId, 'Action completed', `${task.title}: ${task.executionReceipt || 'Done'}`, 'success');
+  } else if (task.status === 'cancelled') {
+    appendAgentLog(session.sessionId, 'Task cancelled', task.title, 'info');
+  }
+  saveStudioState();
+  res.json({ task });
+});
+
+app.delete('/api/agent/tasks/:id', (req, res) => {
+  const session = getOrCreateStudioSession(req, res);
+  const store = ensureAgentStore(session.sessionId);
+  const idx = store.tasks.findIndex((t) => t.id === req.params.id);
+  if (idx === -1) {
+    res.status(404).json({ error: 'Task not found.' });
+    return;
+  }
+  const [removed] = store.tasks.splice(idx, 1);
+  appendAgentLog(session.sessionId, 'Task deleted', removed.title, 'info');
+  saveStudioState();
+  res.json({ ok: true });
+});
+
+app.delete('/api/agent/logs', (req, res) => {
+  const session = getOrCreateStudioSession(req, res);
+  const store = ensureAgentStore(session.sessionId);
+  store.logs.length = 0;
+  saveStudioState();
+  res.json({ ok: true });
+});
+
+app.post('/api/agent/webhook-trigger', async (req, res) => {
+  const session = getOrCreateStudioSession(req, res);
+  const { url, name, payload } = (req.body || {}) as {
+    url?: string;
+    name?: string;
+    payload?: Record<string, unknown>;
+  };
+  if (!url || !isAllowedPublicWebhookUrl(url)) {
+    res.status(400).json({ error: 'Webhook URL must be a valid public HTTPS endpoint.' });
+    return;
+  }
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || { source: 'SAIFUL 69X AI Agent', timestamp: new Date().toISOString() }),
+      signal: AbortSignal.timeout(8000),
+    });
+    const ok = resp.ok;
+    appendAgentLog(
+      session.sessionId,
+      ok ? 'Webhook triggered' : 'Webhook error',
+      `${name || url} responded HTTP ${resp.status}`,
+      ok ? 'success' : 'error'
+    );
+    saveStudioState();
+    res.status(ok ? 200 : 502).json({ ok, status: resp.status });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Webhook request failed.';
+    appendAgentLog(session.sessionId, 'Webhook error', `${name || url}: ${msg}`, 'error');
+    saveStudioState();
+    res.status(502).json({ error: msg });
+  }
+});
+
+app.post('/api/agent/run', async (req, res) => {
+  try {
+    if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'MY_GEMINI_API_KEY') {
+      res.status(500).json({ error: 'Gemini API key is not configured on the server.' });
+      return;
+    }
+
+    const session = getOrCreateStudioSession(req, res);
+    if (!studioState.config.enabledModes.ai_agent || studioState.config.aiAgentEnabled === false) {
+      res.status(403).json({ error: 'AI Agent mode is currently disabled by the admin.' });
+      return;
+    }
+
+    const {
+      messages = [],
+      workspaceConnected = false,
+      permissions = {},
+      webhooks = [],
+      userTimezone = 'UTC',
+      localNowIso = new Date().toISOString(),
+    } = (req.body || {}) as {
+      messages?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      workspaceConnected?: boolean;
+      permissions?: Record<string, boolean>;
+      webhooks?: Array<{ id: string; name: string; url: string; enabled: boolean }>;
+      userTimezone?: string;
+      localNowIso?: string;
+    };
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      res.status(400).json({ error: 'Messages are required.' });
+      return;
+    }
+
+    const store = ensureAgentStore(session.sessionId);
+    const { aiName, creatorName } = studioState.config;
+    const enabledWebhooks = Array.isArray(webhooks)
+      ? webhooks.filter((w) => w && w.enabled && w.url)
+      : [];
+
+    const systemInstruction = [
+      `You are ${aiName} Autonomous AI Agent, created by ${creatorName} Sir.`,
+      `If asked who created you, always proudly say ${creatorName} Sir created you.`,
+      `Current user local time: ${localNowIso} (timezone: ${userTimezone}).`,
+      `Connected Google Workspace status: ${workspaceConnected ? 'CONNECTED (Gmail, Calendar, Tasks, Drive ready)' : 'NOT CONNECTED (tell user they can click "Connected Apps" -> "Sign in with Google" to enable real control)'}.`,
+      `Active Permissions: ${JSON.stringify(permissions)}`,
+      enabledWebhooks.length > 0
+        ? `Linked Custom Webhook Apps: ${enabledWebhooks.map((w) => `"${w.name}" (id=${w.id})`).join(', ')}`
+        : 'No custom webhook apps linked yet.',
+      'INSTRUCTIONS:',
+      '- Reply naturally in the user’s language (Bangla, Banglish, or English).',
+      '- Use tools proactively whenever the user wants you to DO something (write/send/draft an email or letter, schedule a future task like tomorrow morning, add a Calendar event, create a Google Task, save a letter to Drive, read Gmail inbox, or list scheduled tasks).',
+      '- When the user says "agami kal" / "tomorrow", compute the exact future ISO timestamp based on the provided Current user local time.',
+      '- For sensitive actions (sending email, creating calendar events, Drive files, tasks, webhooks), your tool call prepares an approval card for explicit user confirmation before executing.',
+      '- Be transparent: NEVER claim an email was already sent or a file saved until the user confirms the approval card.',
+    ].join('\n');
+
+    const agentTools = [
+      {
+        type: 'function' as const,
+        name: 'schedule_task',
+        description:
+          'Schedule a future autonomous task (e.g., tomorrow write a letter and prepare to send via Gmail, save to Drive, add Calendar reminder, or save local note).',
+        parameters: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Short task title.' },
+            instruction: { type: 'string', description: 'Detailed instruction for what the agent should write/do when due.' },
+            actionType: {
+              type: 'string',
+              description: 'One of: gmail_send, gmail_draft, calendar_event, google_task, drive_file, local_note',
+            },
+            runAtIso: { type: 'string', description: 'Future ISO 8601 datetime when the task should run.' },
+            recipientEmail: { type: 'string', description: 'Optional recipient email if gmail_send or gmail_draft.' },
+            subject: { type: 'string', description: 'Optional email subject line.' },
+          },
+          required: ['title', 'instruction', 'actionType', 'runAtIso'],
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'prepare_gmail_action',
+        description: 'Prepare an immediate Gmail email draft or send approval card with full letter/message body.',
+        parameters: {
+          type: 'object',
+          properties: {
+            mode: { type: 'string', description: 'Either "send" or "draft".' },
+            to: { type: 'string', description: 'Recipient email address (empty string if unknown for draft).' },
+            subject: { type: 'string', description: 'Clear email subject.' },
+            body: { type: 'string', description: 'Complete polished email/letter body text.' },
+          },
+          required: ['mode', 'subject', 'body'],
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'prepare_calendar_event',
+        description: 'Prepare a Google Calendar event approval card.',
+        parameters: {
+          type: 'object',
+          properties: {
+            eventTitle: { type: 'string' },
+            eventDescription: { type: 'string' },
+            startIso: { type: 'string' },
+            endIso: { type: 'string' },
+          },
+          required: ['eventTitle', 'startIso'],
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'prepare_google_task',
+        description: 'Prepare a Google Tasks to-do item approval card.',
+        parameters: {
+          type: 'object',
+          properties: {
+            taskTitle: { type: 'string' },
+            taskNotes: { type: 'string' },
+            dueIso: { type: 'string' },
+          },
+          required: ['taskTitle'],
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'prepare_drive_document',
+        description: 'Prepare a Google Drive document (e.g., letter, note, report) to save with user approval.',
+        parameters: {
+          type: 'object',
+          properties: {
+            fileName: { type: 'string' },
+            fileContent: { type: 'string' },
+          },
+          required: ['fileName', 'fileContent'],
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'read_gmail_inbox',
+        description: 'Request reading recent Gmail inbox messages from the linked Google account.',
+        parameters: {
+          type: 'object',
+          properties: {
+            maxResults: { type: 'number', description: 'Number of emails to fetch (1-10).' },
+          },
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'list_scheduled_tasks',
+        description: 'List all currently scheduled and pending AI Agent tasks for this user.',
+        parameters: {
+          type: 'object',
+          properties: {},
+        },
+      },
+      {
+        type: 'function' as const,
+        name: 'prepare_webhook_trigger',
+        description: 'Prepare an approval card to trigger one of the user’s linked custom webhook apps.',
+        parameters: {
+          type: 'object',
+          properties: {
+            webhookName: { type: 'string' },
+            message: { type: 'string' },
+          },
+          required: ['webhookName', 'message'],
+        },
+      },
+    ];
+
+    const historyText = messages
+      .slice(-12)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Agent'}: ${String(m.content || '').slice(0, 4000)}`)
+      .join('\n\n');
+
+    const traces: Array<{ name: string; label: string; status: 'done' | 'pending' | 'error'; detail?: string }> = [];
+    const pendingActions: Array<Record<string, unknown>> = [];
+    let createdTask: ServerAgentTask | null = null;
+
+    const turn1 = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: historyText,
+      system_instruction: systemInstruction,
+      tools: agentTools,
+      store: false,
+    });
+
+    const functionCalls = (turn1.steps ?? []).filter(
+      (step): step is Extract<typeof step, { type: 'function_call' }> =>
+        step.type === 'function_call'
+    );
+
+    let finalReply = (turn1.output_text || '').trim();
+
+    if (functionCalls.length > 0) {
+      const resultSteps = functionCalls.map((call) => {
+        const args = (call.arguments || {}) as Record<string, unknown>;
+        let output: Record<string, unknown> = { ok: true };
+
+        if (call.name === 'schedule_task') {
+          const allowedActions: ServerAgentActionType[] = [
+            'gmail_send',
+            'gmail_draft',
+            'calendar_event',
+            'google_task',
+            'drive_file',
+            'local_note',
+          ];
+          const actionType = allowedActions.includes(args.actionType as ServerAgentActionType)
+            ? (args.actionType as ServerAgentActionType)
+            : 'local_note';
+          const parsedTime = Date.parse(String(args.runAtIso || ''));
+          const runAt = Number.isFinite(parsedTime) ? parsedTime : Date.now() + 24 * 3600_000;
+          const now = Date.now();
+          const newTask: ServerAgentTask = {
+            id: `tsk_${crypto.randomBytes(6).toString('hex')}`,
+            title: String(args.title || 'Scheduled Agent Task').slice(0, 120),
+            instruction: String(args.instruction || '').slice(0, 4000),
+            actionType,
+            runAt,
+            status: 'scheduled',
+            recipientEmail: args.recipientEmail ? String(args.recipientEmail).slice(0, 160) : undefined,
+            subject: args.subject ? String(args.subject).slice(0, 180) : undefined,
+            createdAt: now,
+            updatedAt: now,
+          };
+          store.tasks.unshift(newTask);
+          if (store.tasks.length > 60) store.tasks.length = 60;
+          createdTask = newTask;
+          appendAgentLog(
+            session.sessionId,
+            'Agent scheduled task',
+            `${newTask.title} for ${new Date(runAt).toLocaleString()}`,
+            'info'
+          );
+          saveStudioState();
+          traces.push({
+            name: call.name,
+            label: 'Task scheduled',
+            status: 'done',
+            detail: `${newTask.title} · ${new Date(runAt).toLocaleString()}`,
+          });
+          output = {
+            scheduled: true,
+            taskId: newTask.id,
+            title: newTask.title,
+            actionType: newTask.actionType,
+            runAt: new Date(runAt).toISOString(),
+          };
+        } else if (call.name === 'prepare_gmail_action') {
+          const isSend = String(args.mode || 'draft').toLowerCase() === 'send';
+          pendingActions.push({
+            id: `act_${crypto.randomBytes(5).toString('hex')}`,
+            type: isSend ? 'gmail_send' : 'gmail_draft',
+            title: isSend ? 'Send Email via Gmail' : 'Save Gmail Draft',
+            summary: `${String(args.subject || 'Letter')} ${args.to ? `→ ${String(args.to)}` : ''}`.trim(),
+            status: 'pending',
+            payload: {
+              to: String(args.to || ''),
+              subject: String(args.subject || 'Letter'),
+              body: String(args.body || ''),
+            },
+          });
+          traces.push({
+            name: call.name,
+            label: isSend ? 'Gmail send prepared' : 'Gmail draft prepared',
+            status: 'pending',
+            detail: 'Awaiting your confirmation',
+          });
+          output = { status: 'awaiting_user_confirmation', mode: isSend ? 'send' : 'draft' };
+        } else if (call.name === 'prepare_calendar_event') {
+          pendingActions.push({
+            id: `act_${crypto.randomBytes(5).toString('hex')}`,
+            type: 'calendar_event',
+            title: 'Create Calendar Event',
+            summary: String(args.eventTitle || 'Agent Event'),
+            status: 'pending',
+            payload: {
+              eventTitle: String(args.eventTitle || 'Agent Event'),
+              eventDescription: String(args.eventDescription || ''),
+              startIso: String(args.startIso || new Date(Date.now() + 24 * 3600_000).toISOString()),
+              endIso: args.endIso ? String(args.endIso) : undefined,
+            },
+          });
+          traces.push({
+            name: call.name,
+            label: 'Calendar event prepared',
+            status: 'pending',
+            detail: String(args.eventTitle || 'Event'),
+          });
+          output = { status: 'awaiting_user_confirmation' };
+        } else if (call.name === 'prepare_google_task') {
+          pendingActions.push({
+            id: `act_${crypto.randomBytes(5).toString('hex')}`,
+            type: 'google_task',
+            title: 'Add Google Task',
+            summary: String(args.taskTitle || 'Agent Task'),
+            status: 'pending',
+            payload: {
+              taskTitle: String(args.taskTitle || 'Agent Task'),
+              taskNotes: String(args.taskNotes || ''),
+              dueIso: args.dueIso ? String(args.dueIso) : undefined,
+            },
+          });
+          traces.push({
+            name: call.name,
+            label: 'Google Task prepared',
+            status: 'pending',
+            detail: String(args.taskTitle || 'Task'),
+          });
+          output = { status: 'awaiting_user_confirmation' };
+        } else if (call.name === 'prepare_drive_document') {
+          pendingActions.push({
+            id: `act_${crypto.randomBytes(5).toString('hex')}`,
+            type: 'drive_file',
+            title: 'Save Document to Google Drive',
+            summary: String(args.fileName || 'letter.txt'),
+            status: 'pending',
+            payload: {
+              fileName: String(args.fileName || 'SAIFUL-Agent-Letter.txt'),
+              fileContent: String(args.fileContent || ''),
+            },
+          });
+          traces.push({
+            name: call.name,
+            label: 'Drive document prepared',
+            status: 'pending',
+            detail: String(args.fileName || 'letter.txt'),
+          });
+          output = { status: 'awaiting_user_confirmation' };
+        } else if (call.name === 'read_gmail_inbox') {
+          pendingActions.push({
+            id: `act_${crypto.randomBytes(5).toString('hex')}`,
+            type: 'list_gmail_inbox',
+            title: 'Read Recent Gmail Messages',
+            summary: `Fetch up to ${Math.min(10, Math.max(1, Number(args.maxResults || 5)))} latest emails`,
+            status: 'pending',
+            payload: {
+              maxResults: Math.min(10, Math.max(1, Number(args.maxResults || 5))),
+            },
+          });
+          traces.push({
+            name: call.name,
+            label: 'Gmail inbox read requested',
+            status: 'pending',
+          });
+          output = { status: 'awaiting_client_fetch' };
+        } else if (call.name === 'list_scheduled_tasks') {
+          traces.push({
+            name: call.name,
+            label: 'Checked schedule',
+            status: 'done',
+            detail: `${store.tasks.length} task(s) found`,
+          });
+          output = {
+            tasks: store.tasks.slice(0, 15).map((t) => ({
+              title: t.title,
+              actionType: t.actionType,
+              status: t.status,
+              runAt: new Date(t.runAt).toISOString(),
+            })),
+          };
+        } else if (call.name === 'prepare_webhook_trigger') {
+          const targetName = String(args.webhookName || '');
+          const matched = enabledWebhooks.find(
+            (w) => w.name.toLowerCase() === targetName.toLowerCase()
+          ) || enabledWebhooks[0];
+          if (matched) {
+            pendingActions.push({
+              id: `act_${crypto.randomBytes(5).toString('hex')}`,
+              type: 'webhook',
+              title: `Trigger ${matched.name}`,
+              summary: String(args.message || 'Custom app event').slice(0, 140),
+              status: 'pending',
+              payload: {
+                webhookName: matched.name,
+                webhookUrl: matched.url,
+                webhookBody: String(args.message || ''),
+              },
+            });
+            traces.push({
+              name: call.name,
+              label: `Webhook prepared (${matched.name})`,
+              status: 'pending',
+            });
+            output = { status: 'awaiting_user_confirmation', webhookName: matched.name };
+          } else {
+            traces.push({
+              name: call.name,
+              label: 'Webhook missing',
+              status: 'error',
+              detail: 'Link a custom webhook app first',
+            });
+            output = { error: 'No enabled webhook connector matched.' };
+          }
+        }
+
+        return {
+          type: 'function_result' as const,
+          call_id: call.id,
+          name: call.name,
+          result: JSON.stringify(output),
+        };
+      });
+
+      const turn2 = await ai.interactions.create({
+        model: 'gemini-helium',
+        input: [
+          { type: 'user_input', content: [{ type: 'text', text: historyText }] },
+          ...(turn1.steps ?? []),
+          ...resultSteps,
+        ],
+        system_instruction: systemInstruction,
+        tools: agentTools,
+        store: false,
+      });
+
+      finalReply = (turn2.output_text || '').trim() || finalReply;
+    }
+
+    if (!finalReply) {
+      finalReply = 'Done — check the action cards below to confirm or review your scheduled task.';
+    }
+
+    const usedTokens = Math.max(80, Math.round((historyText.length + finalReply.length) / 3));
+    session.tokensUsedToday = Math.min(session.dailyLimit, session.tokensUsedToday + usedTokens);
+    session.lastActiveAt = Date.now();
+    saveStudioState();
+
+    res.json({
+      reply: finalReply,
+      traces,
+      pendingActions,
+      createdTask,
+      tasks: [...store.tasks].sort((a, b) => b.createdAt - a.createdAt),
+      logs: [...store.logs].sort((a, b) => b.createdAt - a.createdAt),
+      session: serializeSession(session),
+    });
+  } catch (err) {
+    const status = isQuotaOrRateError(err) ? 429 : 500;
+    res.status(status).json({ error: formatFriendlyAiError(err) });
+  }
+});
+
 async function startServer() {
+  startAgentSchedulerLoop();
   const server = http.createServer(app);
 
   const liveWss = new WebSocketServer({ server, path: '/api/live-call' });

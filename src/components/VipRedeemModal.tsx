@@ -20,6 +20,8 @@ import {
   type StudioGlobalConfig,
   type StudioSessionState,
 } from '../types/studio';
+import { isBackendUnreachableError, isStandaloneNativeApp } from '../utils/apiUrl';
+import { localRedeemChatVipKey } from '../utils/apkLocalStore';
 
 interface VipRedeemModalProps {
   isOpen: boolean;
@@ -224,6 +226,20 @@ export function VipRedeemModal({
         body: JSON.stringify({ keyCode: cleanCode }),
       });
 
+      const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+      if (
+        isStandaloneNativeApp() &&
+        (resp.status === 404 || resp.status === 405 || !contentType.includes('application/json'))
+      ) {
+        const localRes = localRedeemChatVipKey(cleanCode);
+        setSuccessMsg(
+          `VIP Activated! Daily limit upgraded to ${localRes.session.dailyLimit.toLocaleString()} tokens/day.`
+        );
+        setKeyCode('');
+        onRedeemed(localRes.session, localRes.config);
+        return;
+      }
+
       const data = (await resp.json()) as {
         ok?: boolean;
         session?: StudioSessionState;
@@ -241,7 +257,21 @@ export function VipRedeemModal({
       );
       setKeyCode('');
       onRedeemed(data.session, data.config);
-    } catch {
+    } catch (err) {
+      if (isStandaloneNativeApp() && isBackendUnreachableError(err)) {
+        try {
+          const localRes = localRedeemChatVipKey(cleanCode);
+          setSuccessMsg(
+            `VIP Activated! Daily limit upgraded to ${localRes.session.dailyLimit.toLocaleString()} tokens/day.`
+          );
+          setKeyCode('');
+          onRedeemed(localRes.session, localRes.config);
+          return;
+        } catch (localErr) {
+          setError(localErr instanceof Error ? localErr.message : 'Invalid VIP key.');
+          return;
+        }
+      }
       setError('Network error activating VIP key.');
     } finally {
       setSubmitting(false);

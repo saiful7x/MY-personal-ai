@@ -16,7 +16,7 @@ export class BackendUnreachableError extends Error {
 }
 
 export function isBackendUnreachableError(err: unknown): boolean {
-  if (err instanceof BackendUnreachableError) return true;
+  if (err instanceof BackendUnreachableError || err instanceof TypeError) return true;
   const msg = err instanceof Error ? err.message : String(err || '');
   return /failed to fetch|networkerror|load failed|network request failed|err_connection|backend server is unreachable/i.test(
     msg
@@ -87,13 +87,20 @@ export function getLiveCallWsUrl(): string {
 }
 
 export function installNativeApiBridge(): void {
-  if (bridgeInstalled || typeof window === 'undefined') {
+  if (
+    bridgeInstalled ||
+    typeof window === 'undefined' ||
+    (!isStandaloneNativeApp() && !isApkRemoteApiActive())
+  ) {
     return;
   }
   bridgeInstalled = true;
 
   const nativeFetch = window.fetch.bind(window);
-  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  const bridgedFetch = async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ): Promise<Response> => {
     if (typeof input === 'string' && input.startsWith('/api/') && isApkRemoteApiActive()) {
       const nextHeaders = new Headers(init?.headers || {});
       if (!nextHeaders.has('X-Requested-With')) {
@@ -127,6 +134,16 @@ export function installNativeApiBridge(): void {
     }
     return nativeFetch(input, init);
   };
+
+  try {
+    Object.defineProperty(window, 'fetch', {
+      value: bridgedFetch,
+      writable: true,
+      configurable: true,
+    });
+  } catch {
+    // Ignore if environment locks window.fetch as non-configurable
+  }
 }
 
 export interface FallbackChatMessage {
@@ -159,6 +176,8 @@ export async function callFallbackPublicChat(params: {
       params.gameTrack === '3d'
         ? 'You are in 3D Game Developer mode. Reply clearly and provide complete 3D game implementation code or scene configuration JSON.'
         : 'You are in Game Developer mode. Build complete playable single-file HTML5/Canvas/Three.js games inside a ```html fenced block.',
+    ai_agent:
+      'You are in AI Agent mode. Help plan tasks, draft formal emails/letters, organize schedules, and instruct the user clearly on connecting Google Workspace or running inside the live server backend for autonomous execution.',
   };
 
   const systemLines = [

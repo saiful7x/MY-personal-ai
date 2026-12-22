@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Bot,
   Code2,
   Crown,
   Gamepad2,
@@ -73,6 +74,12 @@ const MODE_OPTIONS: Array<{
     subtitle: 'Web, 2D & 3D',
     Icon: Gamepad2,
   },
+  {
+    id: 'ai_agent',
+    label: 'AI Agent',
+    subtitle: 'Tasks & Apps',
+    Icon: Bot,
+  },
 ];
 
 export function StudioSidebar({
@@ -141,6 +148,7 @@ export function StudioSidebar({
               const active = activeMode === opt.id;
               const Icon = opt.Icon;
               const isGameDev = opt.id === 'game_developer';
+              const isAiAgent = opt.id === 'ai_agent';
               return (
                 <button
                   key={opt.id}
@@ -150,24 +158,23 @@ export function StudioSidebar({
                     onCloseMobile();
                   }}
                   className={`flex flex-col items-start p-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
-                    isGameDev ? 'col-span-2' : ''
-                  } ${
                     active
                       ? vipGold
                         ? 'bg-amber-500/12 border-amber-400/55 text-amber-200'
                         : isGameDev
                         ? 'bg-violet-500/15 border-violet-400/55 text-violet-200'
+                        : isAiAgent
+                        ? 'bg-emerald-500/15 border-emerald-400/55 text-emerald-200'
                         : 'bg-emerald-500/12 border-emerald-500/50 text-emerald-300'
                       : 'bg-[#090D16] border-slate-800/90 text-slate-300 hover:border-slate-700'
                   }`}
                 >
                   <div className="flex items-center justify-between w-full mb-1">
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    {isGameDev && (
-                      <span className="text-[10px] font-mono text-violet-300">
-                        Web · 2D · 3D
-                      </span>
-                    )}
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isAiAgent && !active ? 'text-emerald-400' : isGameDev && !active ? 'text-violet-400' : ''
+                      }`}
+                    />
                   </div>
                   <span className="text-[11px] font-semibold truncate w-full">
                     {opt.label}

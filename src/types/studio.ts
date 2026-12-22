@@ -3,7 +3,8 @@ export type StudioMode =
   | 'website_maker'
   | 'coding_tutor'
   | 'general_chat'
-  | 'game_developer';
+  | 'game_developer'
+  | 'ai_agent';
 
 export type PlanTier = 'normal' | 'vip';
 export type KeyType = 'chat_vip' | 'game_vip';
@@ -148,6 +149,7 @@ export interface StudioGlobalConfig {
   vipPhotoLimit: number;
   vipPhotoWindowHours: number;
   gameDeveloperEnabled: boolean;
+  aiAgentEnabled?: boolean;
   defaultThinkingMode: 'fast' | 'deep';
   enabledModes: Record<StudioMode, boolean>;
   vipFeatures: VipFeatureFlags;
@@ -268,3 +270,121 @@ export interface ThreeGameConfig {
   godMode?: boolean;
   customObjects?: GameCustomObject[];
 }
+
+export type AgentActionType =
+  | 'gmail_send'
+  | 'gmail_draft'
+  | 'calendar_event'
+  | 'google_task'
+  | 'drive_file'
+  | 'webhook'
+  | 'local_note';
+
+export type AgentTaskStatus =
+  | 'scheduled'
+  | 'running'
+  | 'awaiting_confirmation'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface AgentTask {
+  id: string;
+  title: string;
+  instruction: string;
+  actionType: AgentActionType;
+  runAt: number;
+  status: AgentTaskStatus;
+  recipientEmail?: string;
+  subject?: string;
+  eventStartIso?: string;
+  eventEndIso?: string;
+  webhookId?: string;
+  generatedOutput?: string;
+  executionReceipt?: string;
+  errorMessage?: string;
+  createdAt: number;
+  updatedAt: number;
+  executedAt?: number;
+}
+
+export interface AgentActivityLog {
+  id: string;
+  action: string;
+  detail: string;
+  status: 'info' | 'success' | 'pending' | 'error';
+  createdAt: number;
+}
+
+export interface AgentPermissions {
+  gmailRead: boolean;
+  gmailCompose: boolean;
+  gmailSend: boolean;
+  calendarEvents: boolean;
+  googleTasks: boolean;
+  googleDrive: boolean;
+  browserNotifications: boolean;
+  microphone: boolean;
+  webhooks: boolean;
+  requireConfirmation: boolean;
+}
+
+export interface AgentWebhookConnector {
+  id: string;
+  name: string;
+  url: string;
+  enabled: boolean;
+  createdAt: number;
+}
+
+export interface AgentPendingAction {
+  id: string;
+  type:
+    | 'gmail_send'
+    | 'gmail_draft'
+    | 'calendar_event'
+    | 'google_task'
+    | 'drive_file'
+    | 'list_gmail_inbox'
+    | 'webhook';
+  title: string;
+  summary: string;
+  status: 'pending' | 'executed' | 'cancelled' | 'failed';
+  resultMessage?: string;
+  payload: {
+    to?: string;
+    subject?: string;
+    body?: string;
+    eventTitle?: string;
+    eventDescription?: string;
+    startIso?: string;
+    endIso?: string;
+    taskTitle?: string;
+    taskNotes?: string;
+    dueIso?: string;
+    fileName?: string;
+    fileContent?: string;
+    maxResults?: number;
+    webhookName?: string;
+    webhookUrl?: string;
+    webhookBody?: string;
+  };
+}
+
+export interface AgentToolTrace {
+  name: string;
+  label: string;
+  status: 'done' | 'pending' | 'error';
+  detail?: string;
+}
+
+export interface AgentChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  traces?: AgentToolTrace[];
+  pendingActions?: AgentPendingAction[];
+  createdTask?: AgentTask;
+  createdAt: number;
+}
+
