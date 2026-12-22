@@ -302,7 +302,7 @@ export function VipRedeemModal({
             Fully VIP Access
           </h2>
           <p className="text-xs text-slate-400">
-            {config.aiName} Server-Verified VIP Studio License
+            {config.aiName} VIP Access
           </p>
         </div>
 
@@ -375,8 +375,8 @@ export function VipRedeemModal({
         {/* VIP Lounge System Perks Grid */}
         <div className="space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold tracking-[0.14em] text-amber-200/85">
-              VIP LOUNGE SYSTEM PERKS
+            <span className="text-[11px] font-semibold tracking-[0.12em] text-amber-200/85">
+              VIP PERKS
             </span>
             <span className="px-2.5 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/10 text-[10px] font-semibold tracking-wider text-amber-300">
               PRO TIER

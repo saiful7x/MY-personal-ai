@@ -223,20 +223,20 @@ function GoogleMark() {
 
 const STARTER_ACTIONS = [
   {
-    title: 'Schedule Tomorrow’s Letter',
-    detail: 'Compose & queue an email letter for tomorrow at 09:00',
+    title: 'Tomorrow’s Letter',
+    detail: 'Write & schedule for 09:00',
     prompt:
       'Agami kal sokal 9 tar jonno amar ekta formal leave application letter likhe schedule kore rakho. Ready hole ami confirm kore pathiye dibo.',
   },
   {
-    title: 'Draft a Client Follow-Up',
-    detail: 'Prepare a polished Gmail draft ready for your review',
+    title: 'Client Follow-Up',
+    detail: 'Draft in Gmail',
     prompt:
       'Draft a polite professional follow-up email thanking a client for our project discussion and confirming the next milestone review.',
   },
   {
-    title: 'Plan Tomorrow on Calendar',
-    detail: 'Create a Calendar block and matching Google Task',
+    title: 'Calendar & Task',
+    detail: 'Schedule meeting and checklist',
     prompt:
       'Tomorrow at 11:00 AM add a Google Calendar event called "Project Review" for 1 hour, and add a Google Task to prepare the final checklist.',
   },
@@ -1152,9 +1152,7 @@ export function AiAgentStudio({
 
         <div className="px-4 py-4 border-b border-slate-800/80">
           <p className="text-sm font-semibold tracking-tight text-slate-100">AI Agent</p>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Autonomous tasks &amp; app control
-          </p>
+          <p className="text-xs text-slate-400 mt-0.5">Tasks &amp; connected apps</p>
         </div>
 
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
@@ -1300,19 +1298,17 @@ export function AiAgentStudio({
                         className="absolute inset-0 w-full h-full object-cover object-center"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-[#07090E] via-[#07090E]/75 to-[#07090E]/20" />
-                      <div className="relative z-10 p-5 sm:p-7 max-w-2xl space-y-2">
-                        <p className="text-xs font-mono text-emerald-400">
-                          {isWorkspaceConnected
-                            ? `Connected · ${wsUser?.email || 'Google Workspace'}`
-                            : 'Google Workspace optional · Connect anytime in Connected Apps'}
-                        </p>
+                      <div className="relative z-10 p-5 sm:p-7 max-w-xl space-y-1.5">
+                        {isWorkspaceConnected && (
+                          <p className="text-xs font-mono text-emerald-400">
+                            {wsUser?.email || 'Connected'}
+                          </p>
+                        )}
                         <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-white">
-                          Your personal autonomous operator
+                          AI Agent
                         </h2>
-                        <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                          Assign tasks for today or tomorrow, draft and send letters via Gmail,
-                          schedule Calendar events, save files to Drive, and trigger linked apps —
-                          with explicit confirmation before every external action.
+                        <p className="text-xs sm:text-sm text-slate-300">
+                          Schedule tasks, send letters, and manage linked apps.
                         </p>
                       </div>
                     </div>
@@ -1438,7 +1434,7 @@ export function AiAgentStudio({
                                       {act.title}
                                     </p>
                                     <p className="text-[11px] text-slate-400">
-                                      {actionTypeLabel(act.type)} · Explicit confirmation required
+                                      {actionTypeLabel(act.type)} · Confirm before sending
                                     </p>
                                   </div>
                                   <span
@@ -1669,7 +1665,7 @@ export function AiAgentStudio({
                       handleSendCommand();
                     }
                   }}
-                  placeholder='Instruct the agent (e.g. "Agami kal Amar Jonno akti letter likhe pathanor jonno ready kore rakho")'
+                  placeholder="Write a command or schedule a task..."
                   className="flex-1 min-w-0 max-h-32 resize-none rounded-xl bg-[#07090E] border border-slate-800 focus:border-emerald-500 px-3.5 py-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
                 <button
@@ -1746,7 +1742,7 @@ export function AiAgentStudio({
                   onSubmit={handleCreateTask}
                   className="rounded-xl border border-slate-800 bg-[#0C1018] p-4 sm:p-5 space-y-3.5"
                 >
-                  <p className="text-sm font-semibold text-slate-100">Schedule an autonomous task</p>
+                  <p className="text-sm font-semibold text-slate-100">New Scheduled Task</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-1">
                       <label className="text-xs text-slate-400">Task title</label>
@@ -1814,7 +1810,7 @@ export function AiAgentStudio({
                         required
                         value={taskInstruction}
                         onChange={(e) => setTaskInstruction(e.target.value)}
-                        placeholder="Describe exactly what letter, email, or note the agent should write when the scheduled time arrives..."
+                        placeholder="What should be written or done?"
                         className="w-full bg-[#07090E] border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
                       />
                     </div>
@@ -1836,12 +1832,8 @@ export function AiAgentStudio({
               {loadingState ? (
                 <div className="py-12 text-center text-xs text-slate-400">Loading schedule...</div>
               ) : filteredTasks.length === 0 ? (
-                <div className="rounded-xl border border-slate-800/80 bg-[#0C1018] p-8 text-center space-y-2">
-                  <p className="text-sm font-medium text-slate-200">No tasks in this view</p>
-                  <p className="text-xs text-slate-400">
-                    Schedule a letter, email, or reminder for tomorrow — the agent will automatically
-                    compose it when due and notify you for confirmation.
-                  </p>
+                <div className="rounded-xl border border-slate-800/80 bg-[#0C1018] p-8 text-center text-xs text-slate-400">
+                  No scheduled tasks.
                 </div>
               ) : (
                 <div className="rounded-xl border border-slate-800/90 bg-[#0C1018] divide-y divide-slate-800/80">
@@ -2004,8 +1996,8 @@ export function AiAgentStudio({
                   <h2 className="text-sm font-semibold text-slate-100">Google Workspace</h2>
                   <p className="text-xs text-slate-400 leading-relaxed">
                     {isWorkspaceConnected
-                      ? `Linked to ${wsUser?.email || 'your Google account'}. Access token stays strictly in memory for this session.`
-                      : 'Sign in with Google to let the agent read Gmail, prepare drafts, send confirmed emails, schedule Calendar events, create Tasks, and save letters to Drive.'}
+                      ? `Connected as ${wsUser?.email || 'Google account'}.`
+                      : 'Connect Gmail, Calendar, Tasks, and Drive.'}
                   </p>
                 </div>
                 {isWorkspaceConnected ? (
@@ -2058,9 +2050,7 @@ export function AiAgentStudio({
                       {readingApp === 'gmail' ? 'Reading...' : 'Read Inbox'}
                     </button>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Read recent messages, create drafts, and send confirmed emails.
-                  </p>
+                  <p className="text-xs text-slate-400">Inbox, drafts, and send.</p>
                   {gmailList && (
                     <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                       {gmailList.length === 0 ? (
@@ -2093,9 +2083,7 @@ export function AiAgentStudio({
                       {readingApp === 'calendar' ? 'Reading...' : 'Load Upcoming'}
                     </button>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    View upcoming events and schedule reminders with approval.
-                  </p>
+                  <p className="text-xs text-slate-400">Upcoming events and scheduling.</p>
                   {calendarList && (
                     <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                       {calendarList.length === 0 ? (
@@ -2128,9 +2116,7 @@ export function AiAgentStudio({
                       {readingApp === 'tasks' ? 'Reading...' : 'Load Tasks'}
                     </button>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Create and inspect personal to-do lists directly in Google Tasks.
-                  </p>
+                  <p className="text-xs text-slate-400">To-do lists and reminders.</p>
                   {googleTasksList && (
                     <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                       {googleTasksList.length === 0 ? (
@@ -2162,9 +2148,7 @@ export function AiAgentStudio({
                       {readingApp === 'drive' ? 'Reading...' : 'List Files'}
                     </button>
                   </div>
-                  <p className="text-xs text-slate-400">
-                    Save generated letters and reports as text documents inside Drive.
-                  </p>
+                  <p className="text-xs text-slate-400">Save documents and letters.</p>
                   {driveList && (
                     <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
                       {driveList.length === 0 ? (
@@ -2190,8 +2174,8 @@ export function AiAgentStudio({
                   </p>
                   <p className="text-xs text-slate-400">
                     {githubStatus.connected
-                      ? `Connected as @${githubStatus.login || 'github-user'}`
-                      : 'Link GitHub to push code and project bundles directly from the studio.'}
+                      ? `@${githubStatus.login || 'connected'}`
+                      : 'Push code and project files.'}
                   </p>
                 </div>
                 <button
@@ -2208,11 +2192,10 @@ export function AiAgentStudio({
                 <div className="space-y-0.5">
                   <h3 className="inline-flex items-center gap-2 text-sm font-semibold text-slate-100">
                     <Webhook className="w-4 h-4 text-emerald-400" />
-                    Custom App Webhooks (Zapier / Make / n8n / Discord / Slack)
+                    Webhooks
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Link any HTTPS webhook endpoint so the agent can control external apps on your
-                    command.
+                    Connect Zapier, Make, n8n, Discord, or Slack via HTTPS.
                   </p>
                 </div>
 
@@ -2308,43 +2291,43 @@ export function AiAgentStudio({
                   [
                     {
                       key: 'requireConfirmation',
-                      title: 'Require explicit confirmation before sending or modifying',
-                      desc: 'Always show an approval card before sending Gmail, saving Drive files, creating events, or firing webhooks.',
+                      title: 'Confirm before sending',
+                      desc: 'Review emails, events, files, and webhooks first.',
                     },
                     {
                       key: 'gmailRead',
-                      title: 'Gmail Read Access',
-                      desc: 'Allow the agent to inspect recent inbox messages when asked.',
+                      title: 'Gmail Read',
+                      desc: 'Read recent inbox messages.',
                     },
                     {
                       key: 'gmailCompose',
-                      title: 'Gmail Draft Composition',
-                      desc: 'Allow saving generated letters as drafts inside Gmail.',
+                      title: 'Gmail Drafts',
+                      desc: 'Save email drafts.',
                     },
                     {
                       key: 'gmailSend',
-                      title: 'Gmail Send Permission',
-                      desc: 'Allow sending emails through your linked Google account after approval.',
+                      title: 'Gmail Send',
+                      desc: 'Send emails after confirmation.',
                     },
                     {
                       key: 'calendarEvents',
-                      title: 'Google Calendar Control',
-                      desc: 'Allow reading upcoming events and creating scheduled blocks.',
+                      title: 'Google Calendar',
+                      desc: 'Read and create events.',
                     },
                     {
                       key: 'googleTasks',
-                      title: 'Google Tasks Control',
-                      desc: 'Allow creating and reading to-do tasks in Google Tasks.',
+                      title: 'Google Tasks',
+                      desc: 'Read and add tasks.',
                     },
                     {
                       key: 'googleDrive',
-                      title: 'Google Drive File Save',
-                      desc: 'Allow saving letters and documents into your Drive.',
+                      title: 'Google Drive',
+                      desc: 'Save files to Drive.',
                     },
                     {
                       key: 'webhooks',
-                      title: 'Custom HTTPS Webhooks',
-                      desc: 'Allow triggering external linked apps (Zapier, Make, n8n, Slack, Discord).',
+                      title: 'Webhooks',
+                      desc: 'Trigger linked HTTPS apps.',
                     },
                   ] as const
                 ).map((item) => (
@@ -2377,8 +2360,7 @@ export function AiAgentStudio({
                       Browser Notifications
                     </p>
                     <p className="text-xs text-slate-400">
-                      Get alerted immediately when a scheduled letter is drafted and ready. Current:{' '}
-                      <span className="font-mono text-slate-300">{notifState}</span>
+                      Status: <span className="font-mono text-slate-300">{notifState}</span>
                     </p>
                   </div>
                   <button
@@ -2386,7 +2368,7 @@ export function AiAgentStudio({
                     onClick={handleRequestNotifications}
                     className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-xs font-medium text-slate-200 whitespace-nowrap cursor-pointer"
                   >
-                    {notifState === 'granted' ? 'Enabled' : 'Allow Notifications'}
+                    {notifState === 'granted' ? 'Enabled' : 'Allow'}
                   </button>
                 </div>
 
@@ -2394,10 +2376,10 @@ export function AiAgentStudio({
                   <div className="space-y-0.5">
                     <p className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-slate-100">
                       <Mic className="w-4 h-4 text-emerald-400" />
-                      Microphone Access
+                      Microphone
                     </p>
                     <p className="text-xs text-slate-400">
-                      Speak agent instructions directly in Bangla or English.
+                      Voice commands in Bangla or English.
                     </p>
                   </div>
                   <button
@@ -2434,7 +2416,7 @@ export function AiAgentStudio({
 
               {logs.length === 0 ? (
                 <div className="rounded-xl border border-slate-800/80 bg-[#0C1018] p-8 text-center text-xs text-slate-400">
-                  Agent actions, schedules, and webhook receipts will appear here.
+                  No activity yet.
                 </div>
               ) : (
                 <div className="rounded-xl border border-slate-800/90 bg-[#0C1018] divide-y divide-slate-800/80">

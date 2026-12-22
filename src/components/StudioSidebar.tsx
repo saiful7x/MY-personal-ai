@@ -195,8 +195,8 @@ export function StudioSidebar({
           </p>
 
           {chats.length === 0 ? (
-            <p className="text-xs text-slate-500 px-1.5 py-4 leading-relaxed">
-              Your sessions appear here. Start building apps, designing websites, or recording voice prompts.
+            <p className="text-xs text-slate-500 px-1.5 py-4">
+              No sessions yet.
             </p>
           ) : (
             chats.map((chat) => {

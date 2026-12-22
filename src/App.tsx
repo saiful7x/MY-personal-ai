@@ -146,15 +146,15 @@ const MODE_META: Record<
 > = {
   app_builder: {
     title: 'App Builder',
-    subtitle: 'Full interactive web apps with instant live preview, ZIP export & GitHub sync',
+    subtitle: 'Web apps with live preview & export',
     prompts: [
       {
-        label: 'Expense & Budget Studio',
+        label: 'Expense Tracker',
         prompt:
           'Build a modern Expense Tracker web app in a single previewable index.html with Tailwind CDN, category analytics, add/delete transactions, and localStorage persistence.',
       },
       {
-        label: 'Pomodoro & Task Board',
+        label: 'Pomodoro & Tasks',
         prompt:
           'Create a Pomodoro Focus Timer + Task Board app in index.html with custom timer presets, progress ring, and task checklist.',
       },
@@ -162,23 +162,23 @@ const MODE_META: Record<
   },
   website_maker: {
     title: 'Website Maker',
-    subtitle: 'High-craft responsive landing pages, portfolios, and storefronts',
+    subtitle: 'Landing pages, portfolios & storefronts',
     prompts: [
       {
         label: 'Agency Landing Page',
         prompt:
-          'Design a high-craft dark-mode digital agency landing page in index.html with hero section, services grid, pricing tiers, and interactive contact form.',
+          'Design a dark-mode digital agency landing page in index.html with hero section, services grid, pricing tiers, and interactive contact form.',
       },
       {
         label: 'Developer Portfolio',
         prompt:
-          'Build a sleek responsive developer portfolio website in index.html with project filter tabs, skills timeline, and smooth navigation.',
+          'Build a responsive developer portfolio website in index.html with project filter tabs, skills timeline, and smooth navigation.',
       },
     ],
   },
   coding_tutor: {
     title: 'Learn Coding',
-    subtitle: 'Step-by-step programming lessons in Bangla, Banglish, or English',
+    subtitle: 'Step-by-step lessons in Bangla or English',
     prompts: [
       {
         label: 'JavaScript Async/Await',
@@ -186,7 +186,7 @@ const MODE_META: Record<
           'Banglay amake JavaScript async/await ar fetch API step-by-step bujhao, ar akta choto runnable HTML demo dao.',
       },
       {
-        label: 'React State & Hooks',
+        label: 'React Hooks',
         prompt:
           'Explain React useState and useEffect clearly with practical examples and common pitfalls.',
       },
@@ -194,10 +194,10 @@ const MODE_META: Record<
   },
   general_chat: {
     title: 'AI Chat',
-    subtitle: 'Fast daily answers, debugging, planning, and content creation',
+    subtitle: 'Questions, debugging & planning',
     prompts: [
       {
-        label: 'API Architecture Plan',
+        label: 'API Structure',
         prompt:
           'Help me design a clean REST API folder structure and authentication checklist for a TypeScript Express app.',
       },
@@ -210,12 +210,12 @@ const MODE_META: Record<
   },
   game_developer: {
     title: 'Game Developer Studio',
-    subtitle: 'Build Web Games, 2D Canvas Games & VIP 3D Big Games with custom models',
+    subtitle: 'Web, 2D & 3D games',
     prompts: [],
   },
   ai_agent: {
     title: 'AI Agent',
-    subtitle: 'Autonomous operator for scheduled tasks, Gmail, Calendar, Tasks, Drive & custom apps',
+    subtitle: 'Scheduled tasks & connected apps',
     prompts: [],
   },
 };
@@ -920,7 +920,7 @@ export default function App() {
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantMsgId
-                ? { ...m, thinkingText: 'Connecting APK AI Engine...' }
+                ? { ...m, thinkingText: 'Connecting...' }
                 : m
             )
           );
@@ -1508,9 +1508,7 @@ export default function App() {
                         vipGold ? 'text-amber-300' : 'text-emerald-400'
                       }`}
                     >
-                      {isVip
-                        ? `${config.aiName} VIP Royal Studio · Built by ${config.creatorName}`
-                        : `${config.aiName} AI Studio · Built by ${config.creatorName}`}
+                      {isVip ? `${config.aiName} VIP` : config.aiName}
                     </p>
                     <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-100">
                       {modeInfo.title}

@@ -67,11 +67,65 @@ jobs:
       - name: Prepare & sync Capacitor Android project
         run: npm run android:prep
 
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('android/gradle/wrapper/gradle-wrapper.properties', 'android/**/*.gradle*') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Configure Gradle Maven Central Mirror
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/maven-mirror.gradle"
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+          def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2/"
+          def applyMirror = { handler ->
+            if (handler == null) return
+            handler.all { repo ->
+              if (repo instanceof MavenArtifactRepository) {
+                def urlStr = repo.url?.toString() ?: ""
+                if (urlStr.contains("repo.maven.apache.org/maven2") || urlStr.contains("repo1.maven.org/maven2")) {
+                  repo.url = uri(mirrorUrl)
+                }
+              }
+            }
+          }
+
+          gradle.beforeSettings { settings ->
+            applyMirror(settings.pluginManagement.repositories)
+            applyMirror(settings.dependencyResolutionManagement.repositories)
+          }
+
+          gradle.allprojects { project ->
+            applyMirror(project.buildscript.repositories)
+            applyMirror(project.repositories)
+          }
+          EOF
+
       - name: Build Debug APK
         working-directory: android
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 -Dorg.gradle.internal.http.retry.max.attempts=5"
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          for attempt in 1 2 3; do
+            echo "Debug APK build attempt $attempt/3..."
+            if ./gradlew assembleDebug --no-daemon --max-workers=2; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              SLEEP_SEC=$((attempt * 20))
+              echo "Build failed, waiting ${SLEEP_SEC}s before retry..."
+              sleep "$SLEEP_SEC"
+            fi
+          done
+          exit 1
 
       - name: Stage APK outputs
         shell: bash
@@ -86,15 +140,26 @@ jobs:
           ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          GRADLE_OPTS: "-Dorg.gradle.internal.http.connectionTimeout=60000 -Dorg.gradle.internal.http.socketTimeout=60000 -Dorg.gradle.internal.http.retry.max.attempts=5"
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASS" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
             cd android
-            ./gradlew assembleRelease --no-daemon \
-              -Pandroid.injected.signing.store.file="$PWD/release.keystore" \
-              -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASS" \
-              -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
-              -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}"
+            for attempt in 1 2 3; do
+              echo "Release APK build attempt $attempt/3..."
+              if ./gradlew assembleRelease --no-daemon --max-workers=2 \
+                -Pandroid.injected.signing.store.file="$PWD/release.keystore" \
+                -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASS" \
+                -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+                -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASS:-$ANDROID_KEYSTORE_PASS}"; then
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep $((attempt * 20))
+              else
+                exit 1
+              fi
+            done
             cd ..
             cp android/app/build/outputs/apk/release/app-release.apk apk-output/SAIFUL-69X-release.apk
             rm -f android/release.keystore

@@ -72,7 +72,7 @@ const VIP_FEATURE_LABELS: Array<{ id: keyof VipFeatureFlags; label: string }> = 
   { id: 'royalGoldTheme', label: 'Royal Obsidian & Gold UI' },
   { id: 'aiCalling', label: 'Live AI Voice Calling' },
   { id: 'aiGames', label: 'VIP AI Games Arena' },
-  { id: 'ttsVoiceReply', label: 'AI Studio Voice (TTS)' },
+  { id: 'ttsVoiceReply', label: 'Voice Reply (TTS)' },
   { id: 'codeBoosters', label: 'Pro Code Boosters' },
   { id: 'promptVault', label: 'Prompt Power Vault' },
   { id: 'fullscreenPreview', label: 'Fullscreen App Preview' },
